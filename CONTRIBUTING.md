@@ -62,6 +62,7 @@
 |---|---|---|
 | `body/` | 本体（登録・検索・保存・ESP32 への命令） | `NUMAyu-stu`（代表） |
 | `vision/` | 画像処理（カメラ・肩幅・顔） | `yuukimorono2m-crypto` |
+| `voice/` | 音声認識（家庭モード。これから作る） | `yuukimorono2m-crypto` |
 | `tools/` | 開発用の道具 | 全員 |
 | `docs/`、`README.md` など文書 | 手順と決まりごと | 全員（決まりを変えるときは全員で） |
 
@@ -87,7 +88,8 @@ ESP32 のコードで守ること:
 ## 変えるときに全員の合意がいるもの
 
 - **`PROTOCOL.md`**（画像処理と本体の約束）。変えると両方の担当に影響する
-- **ラズパイ ↔ ESP32 の命令**（`PING` / `GET` / `PUT`。[docs/esp32-commands.md](docs/esp32-commands.md)）。`body/machine.py` と `esp32/hanger_esp32/bt_command.cpp` の両方を直す必要がある
+- **`VOICE_PROTOCOL.md`**（音声認識と本体の約束）。変えると両方の担当に影響する
+- **ラズパイ ↔ ESP32 の命令と知らせ**（`PING` / `GET` / `PUT` / `DROP` / `DRY`。[docs/esp32-commands.md](docs/esp32-commands.md)）。`body/machine.py` と `esp32/hanger_esp32/bt_command.cpp` の両方を直す必要がある
 - **`HANGER_COUNT`**。`body/config.py` と `esp32/hanger_esp32/bt_command.h` で同じ値にする
 - **ESP32 のピンの割り当て**（`esp32/hanger_esp32/pins.h`）。1 台を全員で使うので、ほかの人のピンは変えない
 
@@ -101,12 +103,13 @@ ESP32 のコードで守ること:
 
 ## 自分の PC だけで設定を変えたいとき
 
-`body/config.py` の `VISION_FILE` や `MACHINE_MODE` を手元で切り替えたら、その変更は**コミットしない**でください。main では「仮の画像処理 + 表示のみ」を初期値にしておきます（誰の PC でもすぐ動くように）。
+`body/config.py` の `VISION_FILE`、`VOICE_FILE`、`MACHINE_MODE`、`MODE` を手元で切り替えたら、その変更は**コミットしない**でください。main では「クロークモード + 仮の画像処理 + 仮の音声 + 表示のみ」を初期値にしておきます（誰の PC でもすぐ動くように）。
 
 ## PR を出す前の確認
 
 ```
 python run.py                                   ← 起動して list / quit が通る
+python run.py --mode home                       ← 起動して 終わり で終われる
 python tools/check_vision.py vision/vision.py   ← 画像処理を変えたとき
 ```
 

@@ -39,3 +39,15 @@ void motorPut(int hanger, float shoulderCm) {
   delay(1000);
   digitalWrite(LED_PIN, LOW);
 }
+
+void motorDrop(int hanger) {
+  // 仮の動き：LED を短く 2 回点滅（本物はロック解除のサーボ／ソレノイドを動かす）
+  Serial.print("DROP hanger ");
+  Serial.println(hanger);
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(LED_PIN, HIGH);
+    delay(80);
+    digitalWrite(LED_PIN, LOW);
+    delay(80);
+  }
+}

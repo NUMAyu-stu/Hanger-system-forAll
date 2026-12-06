@@ -6,8 +6,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+# ---- モード ----
+# "cloak": クロークモード（カメラで肩幅と顔を測って登録し、名前か顔で呼び出す）
+# "home" : 家庭モード（音声でサイズを言って伸縮ハンガーの幅を合わせ、乾いたら落とす）
+# 起動時の引数でも選べる:  python run.py --mode home
+MODE = "cloak"
+
+
 # ---- ハンガーと保存先 ----
-HANGER_COUNT = 20                       # esp32/hanger_esp32/bt_command.h の HANGER_COUNT と同じにする
+HANGER_COUNT = 4                       # esp32/hanger_esp32/bt_command.h の HANGER_COUNT と同じにする
 DATA_FILE = HERE / "data" / "people.json"
 
 
@@ -21,6 +28,24 @@ SHOULDER_MIN_CM = 20.0
 SHOULDER_MAX_CM = 80.0
 
 
+# ---- 家庭モード ----
+# 音声認識のファイル（listen 関数があるファイル。約束は VOICE_PROTOCOL.md）
+# 本物:  HERE.parent / "voice" / "voice.py"
+# 仮:    HERE.parent / "tools" / "fake_voice.py"   ← マイクなしで開発するとき（キーボードで代わりに入力）
+VOICE_FILE = HERE.parent / "tools" / "fake_voice.py"
+
+HOME_HANGER = 1          # 家庭モードで使う伸縮ハンガーの番号
+# 服のサイズ → 伸縮ハンガーの幅（cm）。値は仮。実物で確かめて直す
+HOME_SIZE_CM = {
+    "S": 38.0,
+    "M": 42.0,
+    "L": 46.0,
+}
+# ハンガーを動かす前に聞く確認の言葉（ハンガーから手を離したら言う）。
+# サイズの言葉と聞き間違えにくい言葉にする（聞き間違い 1 回でハンガーが動かないように）
+HOME_CONFIRM_WORD = "動かして"
+
+
 # ---- 機械（ラズパイ ─Bluetooth Classic─ ESP32）----
 # "print": 画面に表示するだけ（機械なしで開発するとき）
 # "bt"   : Bluetooth で ESP32 に送る
@@ -31,3 +56,5 @@ BT_PORT = "/dev/rfcomm0"
 BT_BAUD = 9600           # Bluetooth のポートでは実質使われない
 BT_ACK_TIMEOUT = 3.0     # 秒。ESP32 から OK が返るまで待つ時間
 BT_RETRY_SEC = 5.0       # 秒。つながらないとき、次に試すまでの間隔
+BT_CMD_EXPIRE_SEC = 30.0 # 秒。つながらないまま、これより古くなった命令は送らずに捨てる
+                         # （何十秒も前の「取り出して」が、つながった瞬間に動き出さないように）

@@ -7,6 +7,5 @@
 const int LED_PIN = 2;   // ボード上の LED（Freenove の ESP32 ボードは GPIO2）。モーターができるまでの代用
 
 // ---- 重量担当（weight.cpp）----
-// GPIO4, GPIO5 はロードセル（重量計測）で使う予定。どちらを何に使うかは重量担当が決めて書く
-// const int WEIGHT_???_PIN = 4;
-// const int WEIGHT_???_PIN = 5;
+const int WEIGHT_SCK_PIN = 4;   // HX711 の SCK
+const int WEIGHT_DOUT_PIN = 5;  // HX711 の DOUT（DT）

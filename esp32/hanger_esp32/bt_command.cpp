@@ -6,12 +6,17 @@
 // ---- 受け取る命令（1 行 1 命令、改行で終わる）----
 //   PING         → PONG を返す（つながっているかの確認）
 //   GET:3        → 3 番のハンガーを取り出す        → motorGet(3)
-//   PUT:3:42.5   → 3 番を肩幅 42.5cm で割り当てた  → motorPut(3, 42.5)
+//   PUT:3:42.5   → 3 番の幅を 42.5cm に合わせる    → motorPut(3, 42.5)
+//   DROP:3       → 3 番の服を落とす                → onDropCommand(3)（hanger_esp32.ino）→ motorDrop(3)
 //
 // ---- 返す返事（1 行）----
 //   PONG
 //   OK:<受け取った命令そのまま>     例 OK:GET:3
 //   ERR:<理由>:<命令>               例 ERR:RANGE:GET:25
+//
+// ---- 自分から送る知らせ（1 行）----
+//   DRY:3        → 3 番の服が乾いた（hanger_esp32.ino から btSend で送る）
+//   ESP32 は自分の判断では落とさない。ラズパイが DROP:3 を返したときだけ落とす。
 //
 // 命令を増やす・変えるときは、ラズパイ側の body/machine.py も直す必要がある（チーム全員で決める）。
 
@@ -34,14 +39,17 @@ static const int CMD_MAX = 32;               // 1 行の最大文字数。これ
 static BluetoothSerial SerialBT;
 static String line = "";
 static bool overflow = false;
+static volatile bool dropLine = false;   // 切断されたら true。受信途中の行を捨てる（次の命令とつながらないように）
 
 static void handleCommand(const String &cmd);
 
 static void onBtEvent(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
   if (event == ESP_SPP_SRV_OPEN_EVT) {
     Serial.println("[BT] ラズパイがつながりました");
+    dropLine = true;
   } else if (event == ESP_SPP_CLOSE_EVT) {
     Serial.println("[BT] ラズパイとの接続が切れました");
+    dropLine = true;
   }
 }
 
@@ -53,6 +61,11 @@ void btSetup() {
 }
 
 void btLoop() {
+  if (dropLine) {
+    dropLine = false;
+    line = "";
+    overflow = false;
+  }
   while (SerialBT.available()) {
     char ch = SerialBT.read();
     if (ch == '\n') {
@@ -111,6 +124,9 @@ static void handleCommand(const String &cmd) {
     float shoulderCm = (p2 < 0) ? 0 : cmd.substring(p2 + 1).toFloat();
     btSend("OK:" + cmd);
     motorPut(hanger, shoulderCm);
+  } else if (kind == "DROP") {
+    btSend("OK:" + cmd);
+    onDropCommand(hanger);
   } else {
     btSend("ERR:UNKNOWN:" + cmd);
   }

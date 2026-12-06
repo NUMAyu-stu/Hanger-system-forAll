@@ -1,7 +1,13 @@
 # ハンガー管理システム
 
-カメラの前に立つと、肩幅と顔を測ってハンガーを割り当てます。あとから名前か顔で、その人のハンガーを機械が取り出します。
-ハンガーには重さを測るしくみも付け、服が乾いたかどうかを判定する予定です。
+起動するときに、2 つのモードのどちらかを選びます。
+
+| モード | 何をする | 入力 |
+|---|---|---|
+| **クロークモード**（既定） | カメラの前に立つと肩幅と顔を測ってハンガーを割り当てる。あとから名前か顔で、その人のハンガーを機械が取り出す | キーボード・カメラ |
+| **家庭モード** | 服のサイズ（S / M / L）を声で言うと、伸縮ハンガーの幅が合う。そこに服を掛け、乾いたらハンガーが服を落とす | 音声（だめならキーボード） |
+
+服が乾いたかどうかは、ハンガーの重量を HX711 で計測し、その変化から判定します。
 
 ## 全体の形
 
@@ -20,18 +26,22 @@
 
 - 画像処理と本体は、同じラズパイの同じプログラムの中で動きます。サーバーは使いません
 - 画像処理と本体の約束は、`measure` 関数 1 つと、やりとりする dict の形だけです（[PROTOCOL.md](PROTOCOL.md)）
-- ラズパイと ESP32 の約束は、`PING` / `GET` / `PUT` の短い命令だけです（[docs/esp32-commands.md](docs/esp32-commands.md)）
+- 音声認識と本体の約束は、`listen` 関数 1 つと、やりとりする dict の形だけです（[VOICE_PROTOCOL.md](VOICE_PROTOCOL.md)。家庭モードだけで使う）
+- ラズパイと ESP32 の約束は、`PING` / `GET` / `PUT` / `DROP` と、ESP32 からの `DRY` の短い命令だけです（[docs/esp32-commands.md](docs/esp32-commands.md)）
 
 ## まず動かす（カメラも ESP32 もなしで試せる）
 
 ```
 git clone https://github.com/NUMAyu-stu/Hanger-system-forAll.git
 cd Hanger-system-forAll
-python run.py
+python run.py                ← クロークモード
+python run.py --mode home    ← 家庭モード
 ```
 
-最初は仮の画像処理（`tools/fake_vision.py`）と、画面に表示するだけの機械（`MACHINE_MODE = "print"`）になっているので、追加のライブラリなしで Windows でも動きます。
-`reg 田中` と打つと「カメラの前にいる人の名前」を聞いてくるので、名前を入れて試します。ほかに `get` / `face` / `del` / `list` / `quit` が使えます。
+最初は仮の画像処理（`tools/fake_vision.py`）、仮の音声認識（`tools/fake_voice.py`）、画面に表示するだけの機械（`MACHINE_MODE = "print"`）になっているので、追加のライブラリなしで Windows でも動きます。
+
+- **クロークモード:** `reg 田中` と打つと「カメラの前にいる人の名前」を聞いてくるので、名前を入れて試します。ほかに `get` / `face` / `del` / `list` / `quit` が使えます
+- **家庭モード:** 声の代わりにキーボードで言葉を入れます。`掛ける` → `M` → `動かして` で幅を合わせる命令が出て（このあと服を掛ける想定）、`乾いた` と入れると ESP32 から乾燥の知らせが来たことになり、落とす命令が出ます。`終わり` で終了します
 
 ---
 
@@ -42,15 +52,18 @@ Hanger-system-forAll/
 ├─ README.md              ← この案内
 ├─ CONTRIBUTING.md        ← チームでの進め方（ブランチ・PR・担当・守ること）
 ├─ PROTOCOL.md            ← 画像処理と本体の約束（measure 関数）
+├─ VOICE_PROTOCOL.md      ← 音声認識と本体の約束（listen 関数。家庭モード用）
 ├─ FLOW.md                ← 処理の流れ（図）
-├─ run.py                 ← 起動用（python3 run.py）
+├─ run.py                 ← 起動用（python3 run.py / python3 run.py --mode home）
 │
 ├─ body/                  ← 本体（ラズパイ）
-│   ├─ main.py            コマンド（reg / get / face / del / list / quit）
-│   ├─ config.py          設定（ハンガー数・保存先・どの画像処理を使うか・機械のつなぎ方）
+│   ├─ main.py            起動とモード選び、クロークモードのコマンド（reg / get / face / del / list / quit）
+│   ├─ home.py            家庭モードの流れ（サイズを聞く → 確認 → 幅を合わせる → 乾いたら落とす）
+│   ├─ config.py          設定（モード・ハンガー数・保存先・画像処理／音声のファイル・サイズと幅・機械のつなぎ方）
 │   ├─ store.py           登録・検索・保存（顔のデータは中身を見ずに預かるだけ）
 │   ├─ vision_client.py   画像処理のファイルを読み込み、measure を呼ぶ窓口
-│   ├─ machine.py         ESP32 へ命令を送る（切れたら自動でつなぎ直す）
+│   ├─ voice_client.py    音声認識のファイルを読み込み、listen を呼ぶ窓口（だめならキーボード入力）
+│   ├─ machine.py         ESP32 へ命令を送り、ESP32 からの知らせ（DRY）を受け取る
 │   ├─ requirements.txt   必要なライブラリ（pyserial）
 │   └─ data/              登録データ（自動でできる。個人情報なので Git には入れない）
 │
@@ -64,13 +77,15 @@ Hanger-system-forAll/
 │   │   ├─ hanger_esp32.ino   全体の setup / loop。各担当の関数を呼ぶだけ
 │   │   ├─ pins.h             使うピンの一覧（GPIO4・5 は重量計測用）
 │   │   ├─ bt_command.cpp/.h  ラズパイからの命令を受けて返事をする
-│   │   ├─ motor.cpp/.h       ハンガーを動かす（今は LED で代用）
-│   │   └─ weight.cpp/.h      重さを測って乾燥を判定する（まだ空）
+│   │   ├─ motor.cpp/.h       ハンガーを動かす・服を落とす（今は LED で代用）
+│   │   └─ weight.cpp/.h      HX711 で重さを測って乾燥を判定する
 │   └─ tests/             部品を 1 つずつ試すための別のスケッチ
-│       └─ drying_motor_test/   乾燥完了と仮定して、モーターを 1 回だけ動かす
+│       ├─ drying_motor_test/   乾燥完了と仮定して、モーターを 1 回だけ動かす
+│       └─ Weightscale/         HX711 の重量計測だけを単体で試す
 │
 ├─ tools/                 ← 開発用の道具（Python 標準ライブラリだけで動く）
 │   ├─ fake_vision.py     仮の画像処理（カメラなしで本体を試す）
+│   ├─ fake_voice.py      仮の音声認識（マイクなしで家庭モードを試す。キーボードで入力）
 │   ├─ check_vision.py    画像処理が PROTOCOL.md どおりか確かめる
 │   └─ bt_test.py         ラズパイ ⇔ ESP32 の通信だけを手で試す
 │
@@ -89,20 +104,20 @@ Hanger-system-forAll/
 
 | 主に触るファイル | `body/` の全部、`esp32/hanger_esp32/bt_command.cpp/.h` |
 |---|---|
-| まず読む | [PROTOCOL.md](PROTOCOL.md)、[FLOW.md](FLOW.md)、[docs/esp32-commands.md](docs/esp32-commands.md) |
-| 試し方 | `python run.py`（仮の画像処理で動く） |
+| まず読む | [PROTOCOL.md](PROTOCOL.md)、[VOICE_PROTOCOL.md](VOICE_PROTOCOL.md)、[FLOW.md](FLOW.md)、[docs/esp32-commands.md](docs/esp32-commands.md) |
+| 試し方 | `python run.py` と `python run.py --mode home`（仮の画像処理・仮の音声で動く） |
 
-- 画像処理の中身には触りません。使うのは `measure` 関数だけです
+- 画像処理・音声認識の中身には触りません。使うのは `measure` 関数と `listen` 関数だけです
 - 顔のデータ（`face`）は中身を見ずに保存するだけです
 
-### 画像処理担当
+### 画像処理・音声認識担当
 
-| 主に触るファイル | `vision/` の全部 |
+| 主に触るファイル | `vision/` の全部、`voice/` の全部（音声認識。これから作る） |
 |---|---|
-| まず読む | [PROTOCOL.md](PROTOCOL.md)、[docs/setup-raspi.md](docs/setup-raspi.md) |
-| 試し方 | `python3 vision/vision.py`、`python3 tools/check_vision.py vision/vision.py` |
+| まず読む | [PROTOCOL.md](PROTOCOL.md)、[VOICE_PROTOCOL.md](VOICE_PROTOCOL.md)、[docs/setup-raspi.md](docs/setup-raspi.md) |
+| 試し方 | `python3 tools/check_vision.py vision/vision.py`、音声は `body/config.py` の `VOICE_FILE` を手元だけで `voice/voice.py` にして `python run.py --mode home` |
 
-- 本体のファイルは import しません。PROTOCOL.md の約束さえ守れば、中身は自由に作り替えてかまいません
+- 本体のファイルは import しません。約束さえ守れば、中身は自由に作り替えてかまいません
 
 ### モーター担当
 
@@ -111,18 +126,19 @@ Hanger-system-forAll/
 | まず読む | [docs/setup-esp32.md](docs/setup-esp32.md)、[docs/esp32-commands.md](docs/esp32-commands.md) |
 | 試し方 | `esp32/tests/drying_motor_test/` で単体で動かし、動いたら `motor.cpp` に移す |
 
-- `motorGet(番号)` と `motorPut(番号, 肩幅)` の中身を、LED からモーターに置き換えます
+- `motorGet(番号)`（円盤）、`motorPut(番号, 幅)`（伸縮ハンガーの幅）、`motorDrop(番号)`（ロックを外して落とす）の中身を、LED から本物に置き換えます
 - GPIO4・GPIO5 は重量計測で使うので、使いません
 
 ### 重量計測担当
 
-| 主に触るファイル | `esp32/hanger_esp32/weight.cpp/.h`、`pins.h`（GPIO4・5 を書く） |
+| 主に触るファイル | `esp32/hanger_esp32/weight.cpp/.h`、`pins.h`（GPIO4・5） |
 |---|---|
 | まず読む | [docs/setup-esp32.md](docs/setup-esp32.md) |
-| 試し方 | `esp32/tests/` に自分用のスケッチを作って単体で動かし、動いたら `weight.cpp` に移す |
+| 試し方 | HX711 を校正し、シリアルモニタで重量と乾燥判定を確認する |
 
-- 乾燥が完了したら `weightDryingComplete()` が `true` を返すようにします
-- 乾燥完了をラズパイに知らせる命令はまだありません。作るときはチームで決めます
+- 乾燥完了後は、衣類を外すか計測が途切れるまで `weightDryingComplete()` が `true` を返します
+- `true` になると、`hanger_esp32.ino` がラズパイに `DRY:1` を知らせます（自分で落とす処理は書かない。落とすのはラズパイから `DROP:1` が来たとき）
+- HX711 をつながずに試すときは、USB シリアルモニタで `DRYTEST` と打つと「乾いた」ことにできます
 
 ---
 
@@ -134,9 +150,13 @@ Hanger-system-forAll/
 | ほかの人と同時に作業するときの決まり・コンフリクトの直し方 | [CONTRIBUTING.md](CONTRIBUTING.md) の「並行して作業するとき」 |
 | PR を出す前に確かめること | [CONTRIBUTING.md](CONTRIBUTING.md) の「PR を出す前の確認」 |
 | 誰がどのファイルの担当か | [CONTRIBUTING.md](CONTRIBUTING.md) の「担当」 |
-| `reg` や `face` を打ったとき、何がどの順で動くか | [FLOW.md](FLOW.md) |
+| `reg` や `face`、家庭モードで、何がどの順で動くか | [FLOW.md](FLOW.md) |
 | 画像処理が何を受け取り、何を返せばいいか | [PROTOCOL.md](PROTOCOL.md) |
-| ラズパイから ESP32 に送る命令と返事 | [docs/esp32-commands.md](docs/esp32-commands.md) |
+| 音声認識が何を受け取り、何を返せばいいか | [VOICE_PROTOCOL.md](VOICE_PROTOCOL.md) |
+| ラズパイと ESP32 の命令・知らせ（乾いたら落とす流れも） | [docs/esp32-commands.md](docs/esp32-commands.md) |
+| クローク ⇔ 家庭モードを切り替えたい | 起動時に `python run.py --mode home`、または `body/config.py` の `MODE` |
+| 服のサイズ（S / M / L）と幅（cm）の対応を変えたい | `body/config.py` の `HOME_SIZE_CM` |
+| 仮の音声 ⇔ 本物を切り替えたい | `body/config.py` の `VOICE_FILE`（手元だけで変え、コミットしない） |
 | ESP32 のどのピンが空いているか | `esp32/hanger_esp32/pins.h` |
 | ハンガーの数を変えたい | `body/config.py` と `esp32/hanger_esp32/bt_command.h` の `HANGER_COUNT`（両方同じ値に。全員で相談） |
 | 仮の画像処理 ⇔ 本物を切り替えたい | `body/config.py` の `VISION_FILE`（手元だけで変え、コミットしない） |
@@ -153,9 +173,10 @@ Hanger-system-forAll/
 
 | 部分 | 状態 |
 |---|---|
-| 本体（`body/`） | 6 つのコマンドが動く。仮の画像処理と「表示だけの機械」で動作確認済み |
-| 画像処理（`vision/`） | 見本はある。ラズパイ実機・カメラでの確認はまだ。肩幅の換算値（`CM_PER_PX`）は仮 |
-| ESP32 の命令の受け取り | できている。実機での確認はまだ |
-| モーター | まだ。今は LED で代用 |
-| 重量計測・乾燥判定 | まだ（担当者が作成中） |
-| 乾燥完了をラズパイに知らせる | まだ決まっていない |
+| 本体・クロークモード（`body/`） | 6 つのコマンドが動く。仮の画像処理と「表示だけの機械」で動作確認済み |
+| 本体・家庭モード（`body/home.py`） | 流れはできている。仮の音声と「表示だけの機械」で動作確認済み。サイズと幅の対応は仮の値 |
+| 画像処理（`vision/`） | 顔認証・肩幅推定を統合済み。ラズパイ実機での確認と、肩幅の校正はまだ |
+| 音声認識（`voice/`） | まだ（担当者が作成予定）。今は仮の音声（キーボード入力） |
+| ESP32 の命令の受け取り | `PING` / `GET` / `PUT` / `DROP` を受け、`DRY` を知らせる。実機での確認はまだ |
+| モーター・落とす仕組み | まだ。今は LED で代用 |
+| 重量計測・乾燥判定 | 実装済み（HX711）。校正と実機での確認が必要。`DRYTEST` で代わりに試せる |
