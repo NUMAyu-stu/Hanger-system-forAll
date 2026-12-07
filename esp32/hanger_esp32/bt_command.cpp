@@ -23,6 +23,8 @@
 #include "BluetoothSerial.h"
 #include "bt_command.h"
 #include "motor.h"
+#include "weight.h"
+#include <cmath>
 
 // 注意：#error の行は日本語にしない（読み飛ばされる行でもコンパイルエラーになるため）
 
@@ -35,6 +37,7 @@
 
 static const char *BT_NAME = "HANGER-ESP32";  // ラズパイの Bluetooth 一覧に出る名前
 static const int CMD_MAX = 32;               // 1 行の最大文字数。これより長い行は捨てる
+static const unsigned long WEIGHT_REPORT_INTERVAL_MS = 60UL * 1000UL;
 
 static BluetoothSerial SerialBT;
 static String line = "";
@@ -42,6 +45,7 @@ static bool overflow = false;
 static volatile bool dropLine = false;   // 切断されたら true。受信途中の行を捨てる（次の命令とつながらないように）
 
 static void handleCommand(const String &cmd);
+static void sendWeightReport();
 
 static void onBtEvent(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
   if (event == ESP_SPP_SRV_OPEN_EVT) {
@@ -85,6 +89,38 @@ void btLoop() {
       }
     }
   }
+  sendWeightReport();
+}
+
+static void sendWeightReport() {
+  static bool sentOnConnection = false;
+  static unsigned long lastReportTime = 0;
+  if (!SerialBT.hasClient()) {
+    sentOnConnection = false;
+    return;
+  }
+
+  const unsigned long now = millis();
+  if (sentOnConnection && now - lastReportTime < WEIGHT_REPORT_INTERVAL_MS) {
+    return;
+  }
+
+  // WEIGHT:<現在重量g>:<10分間の重量差g>:<定常状態>:<乾燥完了>
+  // フラグは 1 / 0。計測できない値や判定に必要な履歴がない値は NA。
+  const WeightStatus status = weightStatus();
+  const bool hasWeight = std::isfinite(status.currentGrams);
+  const bool hasRange = std::isfinite(status.rangeGrams);
+  String message = "WEIGHT:";
+  message += hasWeight ? String(status.currentGrams, 2) : String("NA");
+  message += ':';
+  message += hasRange ? String(status.rangeGrams, 2) : String("NA");
+  message += ':';
+  message += hasRange ? (status.steady ? "1" : "0") : "NA";
+  message += ':';
+  message += hasWeight ? (status.dry ? "1" : "0") : "NA";
+  btSend(message);
+  sentOnConnection = true;
+  lastReportTime = now;
 }
 
 void btSend(const String &text) {

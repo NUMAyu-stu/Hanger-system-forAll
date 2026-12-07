@@ -20,6 +20,8 @@ enum class SensorState { Disabled, Starting, Ready };
 HX711_ADC loadCell(WEIGHT_DOUT_PIN, WEIGHT_SCK_PIN);
 SensorState sensorState = SensorState::Disabled;
 
+float currentWeight = NAN;
+float weightRange = NAN;
 float weightHistory[SAMPLE_COUNT];
 int sampleCount = 0;
 unsigned long lastSampleTime = 0;
@@ -29,6 +31,7 @@ bool dryingComplete = false;
 
 void resetDrying() {
   sampleCount = 0;
+  weightRange = NAN;
   dryingCandidate = false;
   dryingComplete = false;
 }
@@ -77,6 +80,7 @@ void weightLoop() {
   }
 
   const float weight = loadCell.getData();
+  currentWeight = weight;
   if (!std::isfinite(weight) || weight < MIN_LOAD_GRAMS) {
     if (sampleCount > 0) {
       resetDrying();
@@ -101,7 +105,7 @@ void weightLoop() {
   }
   Serial.printf("[WEIGHT] %.2f g\n", weight);
 
-  if (dryingComplete || sampleCount < SAMPLE_COUNT) {
+  if (sampleCount < SAMPLE_COUNT) {
     return;
   }
 
@@ -112,7 +116,12 @@ void weightLoop() {
     maxWeight = max(maxWeight, weightHistory[i]);
   }
 
-  if (maxWeight - minWeight > STABLE_RANGE_GRAMS) {
+  weightRange = maxWeight - minWeight;
+  if (dryingComplete) {
+    return;  // 乾燥完了は保持し、送信用の重量差は更新する。
+  }
+
+  if (weightRange > STABLE_RANGE_GRAMS) {
     if (dryingCandidate) {
       dryingCandidate = false;
       Serial.println("[WEIGHT] Drying candidate canceled");
@@ -129,6 +138,13 @@ void weightLoop() {
     dryingComplete = true;
     Serial.println("[WEIGHT] DRYING COMPLETE");
   }
+}
+
+WeightStatus weightStatus() {
+  if (!std::isfinite(currentWeight) || loadCell.getSignalTimeoutFlag()) {
+    return {NAN, NAN, false, false};
+  }
+  return {currentWeight, weightRange, weightRange <= STABLE_RANGE_GRAMS, dryingComplete};
 }
 
 bool weightDryingComplete() {
