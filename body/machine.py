@@ -17,6 +17,7 @@
 #
 # ESP32 から自分で送ってくる知らせ（1 行）
 #   DRY:3        → 3 番のハンガーの服が乾いた。on_event(行) に渡す（落とすかどうかは呼ぶ側が決める）
+#   WEIGHT:482.50:1.30:1:0 → 重さの様子（1 分ごと）。on_event(行) に渡す（表示は weight_report.py）
 #   それ以外の行（デバッグ表示・遅れて届いた OK など）は読み捨てる
 #
 # 送受信は別スレッドで行うので、通信待ちで入力が止まらない。
@@ -32,7 +33,7 @@ import queue
 import threading
 import time
 
-EVENT_PREFIXES = ("DRY:",)
+EVENT_PREFIXES = ("DRY:", "WEIGHT:")
 
 
 def open_machine(cfg):

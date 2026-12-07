@@ -24,6 +24,7 @@ from . import config, machine
 from .home import make_dry_handler, parse_dry, run_home
 from .store import Store
 from .vision_client import Vision, VisionError
+from .weight_report import make_weight_handler
 
 MODES = ("cloak", "home")
 
@@ -122,9 +123,18 @@ def main(argv=None):
 
     mc = machine.open_machine(config)
     if args.mode == "home":
-        mc.on_event = make_dry_handler(mc)
+        on_dry = make_dry_handler(mc)
     else:
-        mc.on_event = make_cloak_dry_handler()
+        on_dry = make_cloak_dry_handler()
+    on_weight = make_weight_handler(config.SHOW_WEIGHT_REPORT)
+
+    def on_event(line):
+        """ESP32 からの知らせを振り分ける（docs/esp32-commands.md）"""
+        if line.startswith("WEIGHT:"):
+            on_weight(line)
+        else:
+            on_dry(line)
+    mc.on_event = on_event
 
     try:
         if args.mode == "home":

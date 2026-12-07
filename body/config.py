@@ -56,5 +56,6 @@ BT_PORT = "/dev/rfcomm0"
 BT_BAUD = 9600           # Bluetooth のポートでは実質使われない
 BT_ACK_TIMEOUT = 3.0     # 秒。ESP32 から OK が返るまで待つ時間
 BT_RETRY_SEC = 5.0       # 秒。つながらないとき、次に試すまでの間隔
+SHOW_WEIGHT_REPORT = True  # ESP32 から 1 分ごとに届く重さの知らせ（WEIGHT:…）を画面に表示するか
 BT_CMD_EXPIRE_SEC = 30.0 # 秒。つながらないまま、これより古くなった命令は送らずに捨てる
                          # （何十秒も前の「取り出して」が、つながった瞬間に動き出さないように）
