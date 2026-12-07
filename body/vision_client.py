@@ -7,6 +7,7 @@
 import copy
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -89,9 +90,19 @@ def to_scan(reply, want_shoulder, known):
         shoulder = reply.get("shoulder_cm")
         if isinstance(shoulder, bool) or not isinstance(shoulder, (int, float)):
             raise VisionError("画像処理の戻り値に肩幅（shoulder_cm）がありません")
-        shoulder = round(float(shoulder), 1)
+        try:
+            shoulder = float(shoulder)
+        except (OverflowError, TypeError, ValueError) as e:
+            raise VisionError("画像処理の肩幅（shoulder_cm）が有限の数ではありません") from e
+        if not math.isfinite(shoulder):
+            raise VisionError("画像処理の肩幅（shoulder_cm）が有限の数ではありません")
+        shoulder = round(shoulder, 1)
 
-    match = reply.get("match")
+    if "match" not in reply:
+        raise VisionError("画像処理の戻り値に match がありません")
+    match = reply["match"]
+    if match is not None and not isinstance(match, str):
+        raise VisionError("画像処理の戻り値の match が文字列ではありません")
     if match is not None and match not in known:
         raise VisionError(f"画像処理が知らない人（{match}）を返しました")
 
