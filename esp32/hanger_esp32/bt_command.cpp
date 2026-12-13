@@ -6,8 +6,8 @@
 // ---- 受け取る命令（1 行 1 命令、改行で終わる）----
 //   PING         → PONG を返す（つながっているかの確認）
 //   GET:3        → 3 番のハンガーを取り出す        → motorGet(3)
-//   PUT:3:42.5   → 3 番の幅を 42.5cm に合わせる    → motorPut(3, 42.5)
-//   DROP:3       → 3 番の服を落とす                → onDropCommand(3)（hanger_esp32.ino）→ motorDrop(3)
+//   PUT:1:42.5   → 1 番の幅を 42.5cm に合わせる    → motorPut(1, 42.5)
+//   DROP:1       → 1 番の服を落とす                → onDropCommand(1)（hanger_esp32.ino）→ motorDrop(1)
 //
 // ---- 返す返事（1 行）----
 //   PONG
@@ -15,8 +15,8 @@
 //   ERR:<理由>:<命令>               例 ERR:RANGE:GET:25
 //
 // ---- 自分から送る知らせ（1 行）----
-//   DRY:3        → 3 番の服が乾いた（hanger_esp32.ino から btSend で送る）
-//   ESP32 は自分の判断では落とさない。ラズパイが DROP:3 を返したときだけ落とす。
+//   DRY:1        → 1 番の服が乾いた（hanger_esp32.ino から btSend で送る）
+//   ESP32 は自分の判断では落とさない。ラズパイが DROP:1 を返したときだけ落とす。
 //
 // 命令を増やす・変えるときは、ラズパイ側の body/machine.py も直す必要がある（チーム全員で決める）。
 
@@ -25,6 +25,7 @@
 #include "motor.h"
 #include "weight.h"
 #include <cmath>
+#include <cstdlib>
 
 // 注意：#error の行は日本語にしない（読み飛ばされる行でもコンパイルエラーになるため）
 
@@ -129,6 +130,35 @@ void btSend(const String &text) {
   Serial.println(text);
 }
 
+static const char *motorResultReason(MotorCommandResult result) {
+  switch (result) {
+    case MotorCommandResult::NOT_READY:
+      return "NOT_READY";
+    case MotorCommandResult::QUEUE_FULL:
+      return "QUEUE_FULL";
+    case MotorCommandResult::UNSUPPORTED:
+      return "UNSUPPORTED";
+    case MotorCommandResult::INVALID_HANGER:
+      return "RANGE";
+    case MotorCommandResult::ACCEPTED:
+    default:
+      return "UNKNOWN";
+  }
+}
+
+static void replyMotorCommand(const String &cmd, MotorCommandResult result) {
+  if (result == MotorCommandResult::ACCEPTED) {
+    btSend("OK:" + cmd);
+    return;
+  }
+
+  String response = "ERR:";
+  response += motorResultReason(result);
+  response += ':';
+  response += cmd;
+  btSend(response);
+}
+
 static void handleCommand(const String &cmd) {
   Serial.print("<- ");
   Serial.println(cmd);
@@ -145,8 +175,24 @@ static void handleCommand(const String &cmd) {
     return;
   }
   String kind = cmd.substring(0, p1);
+  if (kind != "GET" && kind != "PUT" && kind != "DROP") {
+    btSend("ERR:UNKNOWN:" + cmd);
+    return;
+  }
+
   int p2 = cmd.indexOf(':', p1 + 1);
   String numText = (p2 < 0) ? cmd.substring(p1 + 1) : cmd.substring(p1 + 1, p2);
+  if (numText.length() == 0) {
+    btSend("ERR:BAD:" + cmd);
+    return;
+  }
+  for (unsigned int i = 0; i < numText.length(); i++) {
+    if (numText[i] < '0' || numText[i] > '9') {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+  }
+
   int hanger = numText.toInt();
   if (hanger < 1 || hanger > HANGER_COUNT) {
     btSend("ERR:RANGE:" + cmd);
@@ -154,15 +200,34 @@ static void handleCommand(const String &cmd) {
   }
 
   if (kind == "GET") {
-    btSend("OK:" + cmd);   // 先に受け付けたことを返す（動作に時間がかかってもラズパイを待たせない）
-    motorGet(hanger);
+    if (p2 >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+    replyMotorCommand(cmd, motorGet(hanger));
   } else if (kind == "PUT") {
-    float shoulderCm = (p2 < 0) ? 0 : cmd.substring(p2 + 1).toFloat();
-    btSend("OK:" + cmd);
-    motorPut(hanger, shoulderCm);
+    if (p2 < 0 || p2 == static_cast<int>(cmd.length()) - 1 || cmd.indexOf(':', p2 + 1) >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+
+    String widthText = cmd.substring(p2 + 1);
+    widthText.trim();
+    char *end = nullptr;
+    const char *start = widthText.c_str();
+    float shoulderCm = strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(shoulderCm)) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+
+    replyMotorCommand(cmd, motorPut(hanger, shoulderCm));
   } else if (kind == "DROP") {
-    btSend("OK:" + cmd);
-    onDropCommand(hanger);
+    if (p2 >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+    replyMotorCommand(cmd, onDropCommand(hanger));
   } else {
     btSend("ERR:UNKNOWN:" + cmd);
   }
