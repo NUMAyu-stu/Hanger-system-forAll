@@ -223,18 +223,32 @@ def _run_home_mode() -> int:
 
 
 def _run_safety_mode() -> int:
-    print("安全性試験: 否定（「動かさない」等）・曖昧（「たぶんM」等）・無音を発話してください。", flush=True)
+    print("安全性試験: 否定（「動かさない」等）・曖昧（「たぶんM」等）・無音・復帰確認を発話してください。", flush=True)
+    timeout_limit = float(os.environ.get("VOICE_TIMEOUT_SEC", "15"))
     cases = (
         ("否定/曖昧サイズ試験（「Sじゃない」「たぶんM」等を話してください）", ["S", "M", "L", "やめる"]),
         ("否定確認試験（「動かさない」「やめて、動かして」等を話してください）", ["動かして", "やめる"]),
         ("無音試験（何も話さず待機してください）", ["はい", "いいえ", "キャンセル"]),
     )
     for prompt, choices in cases:
-        result, _ = _timed(prompt, lambda p=prompt, c=choices: listen(p, c))
+        result, elapsed = _timed(prompt, lambda p=prompt, c=choices: listen(p, c))
         if result.get("ok") and result.get("choice") not in ("やめる", "いいえ", "キャンセル"):
             print(f"警告: 想定外の一致が発生しました: {result}", flush=True)
             return 1
-    print("安全性試験完了: 誤った肯定はありませんでした。", flush=True)
+        if "無音試験" in prompt:
+            if elapsed <= timeout_limit:
+                print(f"15秒制約確認: PASS ({elapsed:.2f}秒 <= {timeout_limit:.2f}秒)", flush=True)
+            else:
+                print(f"15秒制約確認: FAIL ({elapsed:.2f}秒 > {timeout_limit:.2f}秒)", flush=True)
+                return 1
+    recovery, _ = _timed(
+        "タイムアウト後復帰試験（「はい」と話してください）",
+        lambda: listen("復帰確認です。「はい」と言ってください。", ["はい", "いいえ", "キャンセル"]),
+    )
+    if not (recovery.get("ok") and recovery.get("choice") == "はい"):
+        print(f"警告: タイムアウト後の復帰に失敗しました: {recovery}", flush=True)
+        return 1
+    print("安全性試験完了: 誤った肯定はなく、制限時間内の終了と復帰を確認しました。", flush=True)
     return 0
 
 

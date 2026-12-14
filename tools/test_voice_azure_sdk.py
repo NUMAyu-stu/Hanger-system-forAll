@@ -681,6 +681,89 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(order, [("speak",), ("beep", 880, 120), ("mic",)])
 
+    def test_listen_enforces_strict_deadline_and_recovers_with_new_worker(self):
+        import time as _time
+
+        script = (
+            "import json, sys, time\n"
+            "sys.stdout.write(json.dumps({'status': 'ready'}) + '\\n')\n"
+            "sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    action = req.get('action')\n"
+            "    if action == 'speak':\n"
+            "        sys.stdout.write(json.dumps({'status': 'synthesized', 'voice_name': req['voice_name'], 'call_index': 1, 'synthesizer_reused': False, 'playback_completed': True, 'timings': {'total_seconds': 0.05}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "    elif action == 'recognize_mic':\n"
+            "        if req.get('phrases') == ['HUNG']:\n"
+            "            time.sleep(30)\n"
+            "        else:\n"
+            "            sys.stdout.write(json.dumps({'status': 'recognized', 'text': 'はい', 'truncated_suspected': False, 'call_index': 1, 'recognizer_reused': False, 'phrase_count': 1, 'phrase_weight': 1.0, 'timings': {'total_seconds': 0.05}}) + '\\n')\n"
+            "            sys.stdout.flush()\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            worker_path = Path(tmp) / "test_worker.py"
+            worker_path.write_text(script, encoding="utf-8")
+            real_worker_cls = voice._AzureSdkWorker
+
+            def _spawn(timeout):
+                return real_worker_cls(timeout, worker_path=worker_path)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "AZURE_SPEECH_KEY": "secret-key",
+                        "AZURE_SPEECH_REGION": "japaneast",
+                        "VOICE_TIMEOUT_SEC": "1.5",
+                        "VOICE_READY_BEEP": "0",
+                    },
+                ),
+                patch.object(voice, "_WORKER", None),
+                patch.object(voice, "_AzureSdkWorker", side_effect=_spawn),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                t0 = _time.monotonic()
+                res1 = voice.listen("確認", ["HUNG"])
+                elapsed1 = _time.monotonic() - t0
+                res2 = voice.listen("復帰確認", ["はい", "いいえ"])
+                voice.close()
+
+        self.assertFalse(res1["ok"])
+        self.assertLess(elapsed1, 1.5)
+        self.assertEqual(res2, {"ok": True, "choice": "はい", "text": "はい"})
+
+    def test_listen_skips_retry_prompt_when_remaining_time_is_too_short(self):
+        speak_calls = []
+        clock = {"now": 100.0}
+
+        def fake_speak(text, _deadline):
+            speak_calls.append(text)
+
+        def fake_rec(_deadline, phrases=None):
+            clock["now"] = 113.0  # Leave < _MIN_RETRY_REMAINING_SEC (3.5s) before 114.65s deadline
+            return "", False
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "AZURE_SPEECH_KEY": "k",
+                    "AZURE_SPEECH_REGION": "japaneast",
+                    "VOICE_TIMEOUT_SEC": "15",
+                    "VOICE_READY_BEEP": "0",
+                },
+            ),
+            patch.object(voice, "_get_worker"),
+            patch.object(voice, "_speak", side_effect=fake_speak),
+            patch.object(voice, "_recognize_mic", side_effect=fake_rec),
+            patch.object(voice.time, "monotonic", side_effect=lambda: clock["now"]),
+        ):
+            res = voice.listen("選んでください", ["はい", "いいえ"])
+
+        self.assertFalse(res["ok"])
+        self.assertEqual(speak_calls, ["選んでください"])
+
 
 if __name__ == "__main__":
     unittest.main()

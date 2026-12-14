@@ -30,9 +30,11 @@ _WORKER: _AzureSdkWorker | None = None
 _DEFAULT_TIMEOUT_SECONDS = 15.0
 _MAX_TIMEOUT_SECONDS = 30.0
 _MAX_DIAGNOSTIC_TIMEOUT_SECONDS = 60.0
+_TIMEOUT_CLEANUP_RESERVE_SEC = 0.35
+_MIN_RETRY_REMAINING_SEC = 3.5
 _DEFAULT_TTS_VOICE = "ja-JP-NanamiNeural"
 _MAX_ATTEMPTS = 2
-_RETRY_PROMPT = "聞き取れませんでした。もう一度お願いします。"
+_RETRY_PROMPT = "もう一度お願いします。"
 
 
 def _timeout_seconds() -> float:
@@ -146,7 +148,7 @@ class _AzureSdkWorker:
         try:
             line = self._responses.get(timeout=timeout)
         except queue.Empty as error:
-            self.close()
+            self.close(force=True)
             raise VoiceProcessTimeout(f"Azure Speech timed out during {phase}") from error
         if line is None:
             self.close()
@@ -188,7 +190,7 @@ class _AzureSdkWorker:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    self.close()
+                    self.close(force=True)
                     raise VoiceProcessTimeout(f"Azure Speech timed out during {phase}")
                 response = self._receive(remaining, phase=phase)
                 if response.get("event") != "progress":
@@ -238,20 +240,27 @@ class _AzureSdkWorker:
                     else:
                         print(f"Azure Speech phase: {stage}", flush=True)
 
-    def close(self) -> None:
+    def close(self, *, force: bool = False) -> None:
         if self.process.poll() is None:
-            if self.process.stdin is not None:
-                try:
-                    self.process.stdin.close()
-                except OSError:
-                    pass
-            try:
-                self.process.wait(timeout=0.5)
-            except subprocess.TimeoutExpired:
+            if force:
                 self.process.kill()
-                self.process.wait()
+                try:
+                    self.process.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+            else:
+                if self.process.stdin is not None:
+                    try:
+                        self.process.stdin.close()
+                    except OSError:
+                        pass
+                try:
+                    self.process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
         if self._reader is not threading.current_thread():
-            self._reader.join(timeout=0.5)
+            self._reader.join(timeout=0.05 if force else 0.5)
         for stream in (self.process.stdin, self.process.stdout):
             if stream is not None and not stream.closed:
                 try:
@@ -428,7 +437,7 @@ def _parse_stt_response(result: dict[str, object]) -> tuple[str, bool]:
 def _speak(text: str, deadline: float | None = None) -> None:
     _require_credentials()
     tts_timeout = _tts_timeout_seconds()
-    timeout = min(
+    init_timeout = min(
         tts_timeout,
         _remaining(deadline) if deadline is not None else _MAX_TIMEOUT_SECONDS,
     )
@@ -438,7 +447,11 @@ def _speak(text: str, deadline: float | None = None) -> None:
     )
     started_at = time.perf_counter()
     try:
-        worker = _get_worker(timeout)
+        worker = _get_worker(init_timeout)
+        timeout = min(
+            tts_timeout,
+            _remaining(deadline) if deadline is not None else _MAX_TIMEOUT_SECONDS,
+        )
         response = worker.request(
             {
                 "action": "speak",
@@ -465,10 +478,10 @@ def _recognize_mic(
 ) -> tuple[str, bool]:
     _require_credentials()
     weight = _phrase_weight()
-    timeout = _remaining(deadline)
     started_at = time.perf_counter()
     try:
-        worker = _get_worker(timeout)
+        worker = _get_worker(_remaining(deadline))
+        timeout = _remaining(deadline)
         response = worker.request(
             {
                 "action": "recognize_mic",
@@ -673,7 +686,9 @@ def _listen(prompt: str, choices: list[str] | None) -> dict[str, object]:
     last_text = ""
     started_at = time.perf_counter()
     try:
-        deadline = time.monotonic() + _timeout_seconds()
+        timeout_sec = _timeout_seconds()
+        reserve = min(_TIMEOUT_CLEANUP_RESERVE_SEC, timeout_sec * 0.15)
+        deadline = time.monotonic() + timeout_sec - reserve
         with _AUDIO_LOCK:
             _get_worker(_remaining(deadline))
             _speak(prompt, deadline)
@@ -703,6 +718,8 @@ def _listen(prompt: str, choices: list[str] | None) -> dict[str, object]:
                         return {"ok": True, "choice": choice, "text": text}
 
                 if attempt + 1 < _MAX_ATTEMPTS:
+                    if deadline - time.monotonic() < _MIN_RETRY_REMAINING_SEC:
+                        break
                     _speak(_RETRY_PROMPT, deadline)
 
         if os.environ.get("VOICE_DIAGNOSTICS") == "1":
