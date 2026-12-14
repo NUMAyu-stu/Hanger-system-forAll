@@ -68,6 +68,36 @@ def _phrase_weight() -> float:
     return weight
 
 
+def _noise_guard_enabled() -> bool:
+    return os.environ.get("VOICE_NOISE_GUARD", "1").strip() != "0"
+
+
+def _min_confidence() -> float:
+    raw = os.environ.get("VOICE_MIN_CONFIDENCE", "0.60").strip()
+    if not raw:
+        return 0.60
+    try:
+        val = float(raw)
+    except ValueError as error:
+        raise VoiceProcessError("VOICE_MIN_CONFIDENCE が不正です") from error
+    if not math.isfinite(val) or not 0.0 <= val <= 1.0:
+        raise VoiceProcessError("VOICE_MIN_CONFIDENCE は 0.0〜1.0 の範囲です")
+    return val
+
+
+def _min_snr_db() -> float | None:
+    raw = os.environ.get("VOICE_MIN_SNR", "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+    except ValueError as error:
+        raise VoiceProcessError("VOICE_MIN_SNR が不正です") from error
+    if not math.isfinite(val):
+        raise VoiceProcessError("VOICE_MIN_SNR は有限数にしてください")
+    return val
+
+
 def _remaining(deadline: float) -> float:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -396,12 +426,38 @@ def _parse_stt_response(result: dict[str, object]) -> tuple[str, bool]:
     status = result["status"]
     if status == "recognized" and isinstance(result.get("text"), str):
         truncated = result.get("truncated_suspected") is True
+        candidates = result.get("candidates")
+        raw_conf = result.get("confidence")
+        if (
+            (isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)) or not math.isfinite(raw_conf))
+            and isinstance(candidates, list)
+            and candidates
+            and isinstance(candidates[0], dict)
+        ):
+            raw_conf = candidates[0].get("confidence")
+        top_conf = (
+            float(raw_conf)
+            if not isinstance(raw_conf, bool)
+            and isinstance(raw_conf, (int, float))
+            and math.isfinite(raw_conf)
+            else None
+        )
+        raw_snr = result.get("snr")
+        snr_val = (
+            float(raw_snr)
+            if not isinstance(raw_snr, bool)
+            and isinstance(raw_snr, (int, float))
+            and math.isfinite(raw_snr)
+            else None
+        )
         if os.environ.get("VOICE_DIAGNOSTICS") == "1":
+            snr_str = f"{snr_val:.1f}dB" if snr_val is not None else "n/a"
+            conf_str = f"{top_conf:.3f}" if top_conf is not None else "n/a"
             print(
-                f"Azure Speech result: recognized (truncated_suspected={truncated})",
+                f"Azure Speech result: recognized (truncated_suspected={truncated}, "
+                f"confidence={conf_str}, snr={snr_str})",
                 flush=True,
             )
-            candidates = result.get("candidates")
             if isinstance(candidates, list) and candidates:
                 for index, candidate in enumerate(candidates, start=1):
                     if not isinstance(candidate, dict):
@@ -420,6 +476,21 @@ def _parse_stt_response(result: dict[str, object]) -> tuple[str, bool]:
                         f"Azure NBest {index}: {cand_text} (confidence={conf_text})",
                         flush=True,
                     )
+        if _noise_guard_enabled():
+            min_conf = _min_confidence()
+            if top_conf is not None and top_conf < min_conf:
+                print(
+                    f"Azure Speech noise guard: rejected low confidence ({top_conf:.3f} < {min_conf:.3f})",
+                    flush=True,
+                )
+                return "", False
+            min_snr = _min_snr_db()
+            if min_snr is not None and snr_val is not None and snr_val < min_snr:
+                print(
+                    f"Azure Speech noise guard: rejected low SNR ({snr_val:.1f}dB < {min_snr:.1f}dB)",
+                    flush=True,
+                )
+                return "", False
         return result["text"].strip(), truncated
 
     if status == "no_match":
@@ -643,9 +714,8 @@ def _match_choice(text: str, choices: list[str]) -> str | None:
             (candidate := _normalize_choice(choice)) == normalized
             or (
                 len(candidate) >= 2
-                and len(normalized) > len(candidate)
-                and len(normalized) % len(candidate) == 0
-                and candidate * (len(normalized) // len(candidate)) == normalized
+                and len(normalized) == len(candidate) * 2
+                and candidate * 2 == normalized
             )
         )
     ]

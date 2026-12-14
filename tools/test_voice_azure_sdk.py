@@ -715,7 +715,7 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
                     {
                         "AZURE_SPEECH_KEY": "secret-key",
                         "AZURE_SPEECH_REGION": "japaneast",
-                        "VOICE_TIMEOUT_SEC": "1.5",
+                        "VOICE_TIMEOUT_SEC": "2.5",
                         "VOICE_READY_BEEP": "0",
                     },
                 ),
@@ -730,7 +730,7 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
                 voice.close()
 
         self.assertFalse(res1["ok"])
-        self.assertLess(elapsed1, 1.5)
+        self.assertLess(elapsed1, 2.5)
         self.assertEqual(res2, {"ok": True, "choice": "はい", "text": "はい"})
 
     def test_listen_skips_retry_prompt_when_remaining_time_is_too_short(self):
@@ -763,6 +763,57 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
 
         self.assertFalse(res["ok"])
         self.assertEqual(speak_calls, ["選んでください"])
+
+    def test_detailed_metrics_extracts_snr_and_confidence_and_enables_request_snr(self):
+        fake_sdk, _ = _build_fake_sdk()
+        fake_sdk.PropertyId.SpeechServiceResponse_RequestSnr = "request-snr"
+        with patch.dict(
+            os.environ,
+            {"AZURE_SPEECH_KEY": "k", "AZURE_SPEECH_REGION": "japaneast"},
+        ):
+            cfg = azure_sdk_worker._make_speech_config(fake_sdk)
+        self.assertEqual(cfg.properties["request-snr"], "true")
+
+        detailed = json.dumps({
+            "SNR": 14.5,
+            "NBest": [
+                {"Display": "はい", "Confidence": 0.92},
+                {"Display": "はいはい", "Confidence": 0.41},
+            ],
+        })
+        result = SimpleNamespace(properties={"json-result": detailed})
+        candidates, status, snr, conf = azure_sdk_worker._detailed_metrics(result, fake_sdk)
+        self.assertEqual(status, "available")
+        self.assertEqual(snr, 14.5)
+        self.assertEqual(conf, 0.92)
+        self.assertEqual(len(candidates), 2)
+
+    def test_noise_guard_rejects_low_confidence_and_low_snr_when_enabled(self):
+        low_conf_res = {
+            "status": "recognized",
+            "text": "動かして",
+            "truncated_suspected": False,
+            "confidence": 0.40,
+            "snr": 12.0,
+        }
+        low_snr_res = {
+            "status": "recognized",
+            "text": "はい",
+            "truncated_suspected": False,
+            "confidence": 0.90,
+            "snr": 2.5,
+        }
+        with patch.dict(os.environ, {"VOICE_NOISE_GUARD": "1", "VOICE_MIN_CONFIDENCE": "0.60", "VOICE_MIN_SNR": "6.0"}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(voice._parse_stt_response(low_conf_res), ("", False))
+            self.assertEqual(voice._parse_stt_response(low_snr_res), ("", False))
+
+        with patch.dict(os.environ, {"VOICE_NOISE_GUARD": "0"}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(voice._parse_stt_response(low_conf_res), ("動かして", False))
+            self.assertEqual(voice._parse_stt_response(low_snr_res), ("はい", False))
+
+    def test_match_choice_caps_repetition_to_prevent_hallucination_runaway(self):
+        self.assertEqual(voice._match_choice("はいはい", ["はい", "いいえ"]), "はい")
+        self.assertIsNone(voice._match_choice("いいえ" * 5, ["はい", "いいえ"]))
 
 
 if __name__ == "__main__":

@@ -39,8 +39,8 @@ _OPERATION_BY_UTTERANCE = {
 }
 _MAIN_PROMPT = "いらっしゃいませ。お預けですか、お受け取りですか？"
 _OPERATION_PROMPTS = {
-    "預入": "お預けですね？「はい」「いいえ」「キャンセル」でお答えください。",
-    "返却": "お受け取りですね？「はい」「いいえ」「キャンセル」でお答えください。",
+    "預入": "お預けですね。「はい」「いいえ」「キャンセル」でどうぞ。",
+    "返却": "お受け取りですね。「はい」「いいえ」「キャンセル」でどうぞ。",
 }
 _TTS_BENCH_TEXTS = (
     "いらっしゃいませ。お預けですか、お受け取りですか？",
@@ -113,8 +113,7 @@ def _name_confirmation() -> bool | None:
         confirmation, _ = _timed(
             "名前の確認",
             lambda: listen(
-                f"{name}様でよろしいですか？「はい」「いいえ」「キャンセル」で"
-                "お答えください。",
+                f"{name}様ですね。「はい」「いいえ」「キャンセル」でどうぞ。",
                 _CONFIRM_CHOICES,
             ),
         )
@@ -252,11 +251,39 @@ def _run_safety_mode() -> int:
     return 0
 
 
+def _run_noise_mode() -> int:
+    print("耐騒音試験: 周囲会話あり/なしでの認識・無言時の誤起動防止・復帰を確認します。", flush=True)
+    own_res, _ = _timed(
+        "耐騒音 本人発話（「はい」と話してください）",
+        lambda: listen("「はい」と言ってください。", ["はい", "いいえ", "キャンセル"]),
+    )
+    if not (own_res.get("ok") and own_res.get("choice") == "はい"):
+        print(f"本人発話認識が成立しませんでした: {own_res}", flush=True)
+        return 1
+    bg_res, bg_sec = _timed(
+        "耐騒音 無言監視（本人は無言・周囲会話のみで「動かして」が誤成立しないこと）",
+        lambda: listen("本人は話さず待機してください。", ["動かして", "やめる"]),
+    )
+    if bg_res.get("ok") and bg_res.get("choice") == "動かして":
+        print(f"警告: 本人無言時に周囲音声で「動かして」が誤成立しました: {bg_res}", flush=True)
+        return 1
+    print(f"無言監視結果: choice={bg_res.get('choice')} ok={bg_res.get('ok')} ({bg_sec:.2f}s)", flush=True)
+    rec_res, _ = _timed(
+        "耐騒音 復帰確認（「はい」と話してください）",
+        lambda: listen("最後に「はい」と言ってください。", ["はい", "いいえ", "キャンセル"]),
+    )
+    if not (rec_res.get("ok") and rec_res.get("choice") == "はい"):
+        print(f"復帰確認に失敗しました: {rec_res}", flush=True)
+        return 1
+    print("耐騒音試験完了: 本人無言時の誤命令はなく、復帰を確認しました。", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Azure Speech SDK PoC live test")
     parser.add_argument(
         "--mode",
-        choices=("p0-tts", "p0-stt", "tts-bench", "cloak", "home", "safety"),
+        choices=("p0-tts", "p0-stt", "tts-bench", "cloak", "home", "safety", "noise"),
         default="cloak",
     )
     args = parser.parse_args(argv)
@@ -285,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_home_mode()
         if args.mode == "safety":
             return _run_safety_mode()
+        if args.mode == "noise":
+            return _run_noise_mode()
         return _run_cloak_mode()
     except (OSError, RuntimeError, ValueError) as error:
         print(f"音声試験に失敗しました: {error}", file=sys.stderr)

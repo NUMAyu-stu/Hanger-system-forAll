@@ -135,29 +135,37 @@ def _recognition_duration_seconds(result) -> float:
     return seconds
 
 
-def _detailed_candidates(result, speechsdk) -> tuple[list[dict[str, object]], str]:
+def _detailed_metrics(
+    result, speechsdk
+) -> tuple[list[dict[str, object]], str, float | None, float | None]:
     property_id = getattr(
         getattr(speechsdk, "PropertyId", None),
         "SpeechServiceResponse_JsonResult",
         None,
     )
     if property_id is None:
-        return [], "unavailable"
+        return [], "unavailable", None, None
     try:
         detailed_json = result.properties.get(property_id)
     except (AttributeError, KeyError, TypeError):
-        return [], "unavailable"
+        return [], "unavailable", None, None
     if not detailed_json:
-        return [], "unavailable"
+        return [], "unavailable", None, None
 
     try:
         payload = json.loads(detailed_json)
     except (TypeError, json.JSONDecodeError):
-        return [], "invalid_json"
+        return [], "invalid_json", None, None
+
+    snr = payload.get("SNR") if isinstance(payload, dict) else None
+    if isinstance(snr, bool) or not isinstance(snr, (int, float)) or not math.isfinite(snr):
+        snr_val: float | None = None
+    else:
+        snr_val = float(snr)
 
     nbest = payload.get("NBest") if isinstance(payload, dict) else None
     if not isinstance(nbest, list):
-        return [], "unavailable"
+        return [], "unavailable", snr_val, None
 
     candidates = []
     for candidate in nbest:
@@ -171,8 +179,16 @@ def _detailed_candidates(result, speechsdk) -> tuple[list[dict[str, object]], st
             confidence = None
         elif not math.isfinite(confidence):
             confidence = None
+        else:
+            confidence = float(confidence)
         candidates.append({"text": text, "confidence": confidence})
-    return candidates, "available"
+    top_confidence = candidates[0]["confidence"] if candidates else None
+    return candidates, "available", snr_val, top_confidence
+
+
+def _detailed_candidates(result, speechsdk) -> tuple[list[dict[str, object]], str]:
+    candidates, status, _snr, _conf = _detailed_metrics(result, speechsdk)
+    return candidates, status
 
 
 def _max_utterance_seconds() -> float:
@@ -245,6 +261,11 @@ def _make_speech_config(speechsdk):
             config.set_property(
                 property_id.Speech_SegmentationMaximumTimeMs,
                 str(max_segment_ms),
+            )
+        if hasattr(property_id, "SpeechServiceResponse_RequestSnr"):
+            config.set_property(
+                property_id.SpeechServiceResponse_RequestSnr,
+                "true",
             )
     return config
 
@@ -471,7 +492,7 @@ def _recognize_mic(
     }
 
     if result.reason == speechsdk.ResultReason.RecognizedSpeech:
-        candidates, detailed_status = _detailed_candidates(result, speechsdk)
+        candidates, detailed_status, snr, top_confidence = _detailed_metrics(result, speechsdk)
         audio_seconds = _recognition_duration_seconds(result)
         truncated_suspected = (
             audio_seconds > 0.0
@@ -483,6 +504,8 @@ def _recognize_mic(
             "text": result.text.strip(),
             "candidates": candidates,
             "detailed_status": detailed_status,
+            "snr": snr,
+            "confidence": top_confidence,
             "audio_duration_seconds": audio_seconds,
             "truncated_suspected": truncated_suspected,
         }

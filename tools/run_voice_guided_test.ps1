@@ -1,7 +1,10 @@
 ﻿param(
     [switch]$DiagnosticMode,
-    [ValidateSet('p0-tts', 'p0-stt', 'tts-bench', 'cloak', 'home', 'safety')]
-    [string]$StartFrom = 'p0-tts'
+    [ValidateSet('p0-tts', 'p0-stt', 'tts-bench', 'cloak', 'home', 'safety', 'noise')]
+    [string]$StartFrom = 'p0-tts',
+    [string]$PhraseWeight = '1.0',
+    [ValidateSet('0', '1')]
+    [string]$NoiseGuard = '1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,8 +76,9 @@ try {
     }
 
     if ([string]::IsNullOrWhiteSpace($env:AZURE_SPEECH_PHRASE_WEIGHT)) {
-        $env:AZURE_SPEECH_PHRASE_WEIGHT = '2.0'
+        $env:AZURE_SPEECH_PHRASE_WEIGHT = $PhraseWeight
     }
+    $env:VOICE_NOISE_GUARD = $NoiseGuard
 
     $env:VOICE_DIAGNOSTICS = '1'
     if ($DiagnosticMode) {
@@ -93,7 +97,7 @@ try {
 
     $header = @(
         "=== Azure Speech SDK Guided Live Test ($timestamp) ==="
-        ("Region: {0} | PhraseWeight: {1} | Timeout: {2}s" -f $env:AZURE_SPEECH_REGION, $env:AZURE_SPEECH_PHRASE_WEIGHT, $env:VOICE_TIMEOUT_SEC)
+        ("Region: {0} | PhraseWeight: {1} | NoiseGuard: {2} | Timeout: {3}s" -f $env:AZURE_SPEECH_REGION, $env:AZURE_SPEECH_PHRASE_WEIGHT, $env:VOICE_NOISE_GUARD, $env:VOICE_TIMEOUT_SEC)
         'AZURE_SPEECH_KEY: [REDACTED]'
     )
     $header | ForEach-Object {
@@ -129,8 +133,13 @@ try {
         },
         @{
             Mode = 'safety'
-            Title = '6/6 [safety] 安全制御（否定・曖昧・無音15秒・復帰）'
+            Title = '6/7 [safety] 安全制御（否定・曖昧・無音15秒・復帰）'
             Instruction = '【発話タイミング】ごとに、①「Sじゃない」または「たぶんM」→②「動かさない」→③無音待機(15秒以内終了確認)→④復帰確認「はい」と発話してください。'
+        },
+        @{
+            Mode = 'noise'
+            Title = '7/7 [noise] 耐騒音性（周囲会話・無言監視・復帰）'
+            Instruction = '①「はい」と発話 → ②本人は無言（周囲で会話/音声ありで誤起動しないか確認） → ③復帰確認「はい」と発話してください。'
         }
     )
 
