@@ -6,6 +6,7 @@ no face images or raw vectors are persisted or printed.
 """
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import sys
@@ -67,11 +68,31 @@ def _wait_step(title: str, instruction: str, *, allow_skip: bool = False) -> str
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Isolated face auth interactive runner")
+    parser.add_argument(
+        "--only-no-face",
+        action="store_true",
+        help="5番（顔なし/遮蔽拒否）のみを単体で再確認する",
+    )
+    args = parser.parse_args()
+
     vision_path = ROOT / "vision" / "vision.py"
     vs = Vision(vision_path)
     if vs.load_error:
         print(f"ERROR: {vs.load_error}")
         return 2
+
+    if args.only_no_face:
+        print("=== 顔なし/遮蔽拒否 単体再確認 ===")
+        ans = _wait_step("5/8 顔なし/遮蔽への対応", "カメラを完全に手で覆うかフレーム外へ移動した状態で Enter → SPACE で撮影開始してください。")
+        if ans == "q":
+            return 0
+        scan, err, elapsed = _run_capture(vs, False, {}, "NO FACE CHECK")
+        if err is not None:
+            print(f"  PASS: 安全に拒否: {err} ({elapsed:.2f}s)")
+            return 0
+        print(f"  FAIL: 顔なしを拒否できませんでした (match={getattr(scan, 'match', None)}, {elapsed:.2f}s)")
+        return 1
 
     records: list[dict[str, str]] = []
 
