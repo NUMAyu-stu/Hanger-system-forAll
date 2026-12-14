@@ -272,6 +272,64 @@ class VisionContractTests(unittest.TestCase):
                 "match": None,
             })
 
+    def test_live_capture_preview_show_result_works_without_display_module(self):
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        fake_cv2 = SimpleNamespace(
+            WINDOW_NORMAL=0,
+            WND_PROP_VISIBLE=0,
+            FONT_HERSHEY_SIMPLEX=0,
+            LINE_AA=16,
+            COLOR_BGR2RGB=4,
+            COLOR_RGB2BGR=4,
+            namedWindow=lambda *_a, **_k: None,
+            resizeWindow=lambda *_a, **_k: None,
+            rectangle=lambda *_a, **_k: None,
+            putText=lambda *_a, **_k: None,
+            imshow=lambda *_a, **_k: None,
+            destroyWindow=lambda *_a, **_k: None,
+            getWindowProperty=lambda *_a, **_k: 1,
+            waitKey=lambda *_a, **_k: 32,
+            cvtColor=lambda img, _code: img,
+            error=RuntimeError,
+        )
+        preview_cls = self.globals["_LiveCapturePreview"]
+        with patch.dict(sys.modules, {"cv2": fake_cv2}):
+            preview = preview_cls("TEST")
+            preview._last_frame = frame
+            preview._last_face_box = (40, 100, 80, 80)
+            preview.show_result("被験者A", outcome="MATCH", score=0.72)
+            preview.close()
+
+    def test_store_face_lifecycle_register_match_duplicate_restart_delete(self):
+        from body.store import Store
+
+        packed_a = self.globals["_face_pack"](self.face)
+        match_fn = self.globals["_face_match"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "people.json"
+            st = Store(db_path, hanger_count=4)
+            p_a = st.register("被験者A", 42.0, packed_a)
+            self.assertEqual(p_a.hanger, 1)
+
+            match_a, score_a, skipped, ambiguous = match_fn(self.face, st.faces())
+            self.assertEqual(match_a, "被験者A")
+            self.assertGreater(score_a, 0.99)
+            self.assertEqual(skipped, 0)
+            self.assertFalse(ambiguous)
+
+            match_b, _, _, _ = match_fn(self.other, st.faces())
+            self.assertIsNone(match_b)
+
+            st_reloaded = Store(db_path, hanger_count=4)
+            match_reloaded, _, _, _ = match_fn(self.face, st_reloaded.faces())
+            self.assertEqual(match_reloaded, "被験者A")
+
+            removed = st_reloaded.remove("被験者A")
+            self.assertIsNotNone(removed)
+            match_after_del, _, _, _ = match_fn(self.face, st_reloaded.faces())
+            self.assertIsNone(match_after_del)
+
 
 class VisionCheckerTests(unittest.TestCase):
     @classmethod
