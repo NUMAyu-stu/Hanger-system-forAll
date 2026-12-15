@@ -17,19 +17,31 @@
 #
 # 画像処理は config.VISION_FILE のファイルの measure 関数だけを使う（PROTOCOL.md）。
 # 画像処理が読み込めなくても get / del / list は使える。
+#
+# 利用者への案内は vc.say で画面に出し、音声（config.VOICE_FILE）があれば読み上げる（voice_client.py）。
+# 下の do_ 関数は vc を省略できる（省略すると画面に出すだけ）。
 
 import argparse
 
 from . import config, machine
 from .home import make_dry_handler, parse_dry, run_home
 from .store import Store
+from .voice_client import Voice
 from .vision_client import Vision, VisionError
 from .weight_report import make_weight_handler
 
 MODES = ("cloak", "home")
 
 
-def measure(vs, st, want_shoulder):
+def say(vc, text):
+    """案内を出す。vc がなければ画面に出すだけ"""
+    if vc is None:
+        print(f"  {text}")
+    else:
+        vc.say(text)
+
+
+def measure(vs, st, want_shoulder, vc=None):
     """画像処理に測ってもらう。だめなら理由を表示して None"""
     try:
         s = vs.scan(want_shoulder, st.faces())
@@ -39,7 +51,7 @@ def measure(vs, st, want_shoulder):
     if s.note:
         print("  画像処理より:", s.note)
     if want_shoulder and not config.SHOULDER_MIN_CM <= s.shoulder_cm <= config.SHOULDER_MAX_CM:
-        print(f"  肩幅 {s.shoulder_cm} cm は範囲外です。もう一度測ってください")
+        say(vc, f"肩幅 {s.shoulder_cm} センチは範囲外です。もう一度測ってください")
         return None
     return s
 
@@ -48,58 +60,69 @@ def score_text(s):
     return f"（類似度 {s.score:.2f}）" if s.score is not None else ""
 
 
-def do_register(vs, st, mc, name):
+def show_score(s):
+    """類似度を画面にだけ出す（読み上げない）"""
+    if s.score is not None:
+        print(f"  {score_text(s)}")
+
+
+def do_register(vs, st, mc, name, vc=None):
     if st.find(name) is not None:
-        print(f"  {name} はすでに登録されています（del で消してから登録し直してください）")
+        say(vc, f"{name} さんはすでに登録されています")
+        print("  （del で消してから登録し直してください）")
         return
     if st.free_count() == 0:
-        print("  空いているハンガーがありません")
+        say(vc, "空いているハンガーがありません")
         return
 
-    print("  カメラの正面に立ってください。測定します…")
-    s = measure(vs, st, want_shoulder=True)
+    say(vc, "カメラの正面に立ってください。測定します")
+    s = measure(vs, st, want_shoulder=True, vc=vc)
     if s is None:
         return
     if s.match is not None:
-        print(f"  この顔は {s.match} として登録済みです{score_text(s)}")
+        say(vc, f"この顔は {s.match} さんとして登録済みです")
+        show_score(s)
         return
 
     p = st.register(name, s.shoulder_cm, s.face)
-    print(f"  {p.name} を登録しました → ハンガー {p.hanger}（肩幅 {p.shoulder_cm} cm）")
+    say(vc, f"{p.name} さんを登録しました。ハンガー {p.hanger} 番です")
+    print(f"  （肩幅 {p.shoulder_cm} cm）")
     mc.send(f"PUT:{p.hanger}:{p.shoulder_cm}")
 
 
-def do_get_by_name(st, mc, name):
+def do_get_by_name(st, mc, name, vc=None):
     p = st.find(name)
     if p is None:
-        print(f"  {name} は登録されていません")
+        say(vc, f"{name} さんは登録されていません")
         return
-    print(f"  ハンガー {p.hanger}（{p.name}）を呼び出します")
+    say(vc, f"{p.name} さんのハンガー {p.hanger} 番を呼び出します")
     mc.send(f"GET:{p.hanger}")
 
 
-def do_get_by_face(vs, st, mc):
+def do_get_by_face(vs, st, mc, vc=None):
     if not st.faces():
-        print("  顔が登録されている人がいません")
+        say(vc, "顔が登録されている人がいません")
         return
-    print("  カメラの正面を向いてください。顔を確認します…")
-    s = measure(vs, st, want_shoulder=False)
+    say(vc, "カメラの正面を向いてください。顔を確認します")
+    s = measure(vs, st, want_shoulder=False, vc=vc)
     if s is None:
         return
     if s.match is None:
-        print(f"  登録された人が見つかりません{score_text(s)}")
+        say(vc, "登録された人が見つかりません")
+        show_score(s)
         return
     p = st.find(s.match)
-    print(f"  {p.name} と判定しました{score_text(s)} → ハンガー {p.hanger} を呼び出します")
+    show_score(s)
+    say(vc, f"{p.name} さんと判定しました。ハンガー {p.hanger} 番を呼び出します")
     mc.send(f"GET:{p.hanger}")
 
 
-def do_delete(st, name):
+def do_delete(st, name, vc=None):
     p = st.remove(name)
     if p is None:
-        print(f"  {name} は登録されていません")
+        say(vc, f"{name} さんは登録されていません")
         return
-    print(f"  {p.name} の登録を消しました（ハンガー {p.hanger} が空きました）")
+    say(vc, f"{p.name} さんの登録を消しました。ハンガー {p.hanger} 番が空きました")
 
 
 def make_cloak_dry_handler():
@@ -150,9 +173,12 @@ def main(argv=None):
 def run_cloak(mc):
     st = Store(config.DATA_FILE, config.HANGER_COUNT)
     vs = Vision(config.VISION_FILE)
-    print(f"クロークモード / 画像処理: {vs.path.name} / 機械: {config.MACHINE_MODE}")
+    vc = Voice(config.VOICE_FILE)
+    print(f"クロークモード / 画像処理: {vs.path.name} / 音声: {vc.path.name} / 機械: {config.MACHINE_MODE}")
     if vs.load_error:
         print("  注意:", vs.load_error)
+    if vc.load_error:
+        print("  注意:", vc.load_error, "（画面の表示だけで動きます）")
     print("コマンド: reg <名前> / get <名前> / face / del <名前> / list / quit")
 
     while True:
@@ -166,13 +192,13 @@ def run_cloak(mc):
         if cmd in ("reg", "get", "del") and arg == "":
             print(f"  使い方: {cmd} <名前>")
         elif cmd == "reg":
-            do_register(vs, st, mc, arg)
+            do_register(vs, st, mc, arg, vc=vc)
         elif cmd == "get":
-            do_get_by_name(st, mc, arg)
+            do_get_by_name(st, mc, arg, vc=vc)
         elif cmd == "face":
-            do_get_by_face(vs, st, mc)
+            do_get_by_face(vs, st, mc, vc=vc)
         elif cmd == "del":
-            do_delete(st, arg)
+            do_delete(st, arg, vc=vc)
         elif cmd == "list":
             st.show()
         elif cmd == "quit":

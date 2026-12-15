@@ -10,7 +10,7 @@
 # ハンガーが動くのは、サイズと確認の言葉の 2 つを聞いたあとだけ。聞き間違い 1 回では動かない。
 #
 # 画像処理（measure）は使わない。円盤も使わない（GET は送らない）。
-# 音声で聞き取れないときは、キーボード入力に切り替える（voice_client.py）。
+# 音声で聞き取れないときは、キーボード入力に切り替える。案内は vc.say で画面に出し、音声があれば読み上げる（voice_client.py）。
 # ESP32 は自分の判断では落とさない。落とすかどうかはラズパイがモードを見て決める（docs/esp32-commands.md）。
 
 from .voice_client import Voice
@@ -46,7 +46,7 @@ def do_hang(cfg, vc, mc):
     sizes = list(cfg.HOME_SIZE_CM)
     size = vc.ask("服のサイズを言ってください", sizes + [CANCEL])
     if size is None or size == CANCEL:
-        print("  やめました")
+        vc.say("やめました")
         return
     cm = float(cfg.HOME_SIZE_CM[size])
 
@@ -54,18 +54,21 @@ def do_hang(cfg, vc, mc):
     ok = vc.ask(f"ハンガー {n} の幅を {size}（{cm} cm）に合わせます。"
                 f"ハンガーから手を離して「{word}」と言ってください", [word, CANCEL])
     if ok != word:
-        print("  やめました（ハンガーは動かしていません）")
+        vc.say("やめました。ハンガーは動かしていません")
         return
 
-    print(f"  ハンガー {n} の幅を {cm} cm に合わせます")
+    vc.say(f"ハンガー {n} の幅を {cm} センチに合わせます")
     mc.send(f"PUT:{n}:{cm}")
-    print("  幅が変わったら、服を掛けてください。乾いたら自動で落とします")
+    vc.say("幅が変わったら、服を掛けてください。乾いたら自動で落とします")
     if cfg.MACHINE_MODE == "print":
         print(f"  （機械なしで試すときは「{CMD_FAKE_DRY}」で、乾いたことにできます）")
 
 
 def make_dry_handler(mc):
-    """家庭モード: ESP32 から DRY:番号 が来たら DROP:番号 を返す"""
+    """家庭モード: ESP32 から DRY:番号 が来たら DROP:番号 を返す
+
+    受信の途中で呼ばれるので、ここでは読み上げ（vc.say）をしない。読み上げで受信が止まらないように。
+    """
     def handle(line):
         n = parse_dry(line)
         if n is None:

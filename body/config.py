@@ -29,7 +29,7 @@ SHOULDER_MAX_CM = 80.0
 
 
 # ---- 家庭モード ----
-# 音声認識のファイル（listen 関数があるファイル。約束は VOICE_PROTOCOL.md）
+# 音声のファイル（listen / listen_text / speak があるファイル。約束は VOICE_PROTOCOL.md）。家庭モードとクロークモードで使う
 # 本物:  HERE.parent / "voice" / "voice.py"
 # 仮:    HERE.parent / "tools" / "fake_voice.py"   ← マイクなしで開発するとき（キーボードで代わりに入力）
 VOICE_FILE = HERE.parent / "tools" / "fake_voice.py"
