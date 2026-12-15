@@ -26,7 +26,7 @@
 
 - 画像処理と本体は、同じラズパイの同じプログラムの中で動きます。サーバーは使いません
 - 画像処理と本体の約束は、`measure` 関数 1 つと、やりとりする dict の形だけです（[PROTOCOL.md](PROTOCOL.md)）
-- 音声認識と本体の約束は、`listen` 関数 1 つと、やりとりする dict の形だけです（[VOICE_PROTOCOL.md](VOICE_PROTOCOL.md)。家庭モードだけで使う）
+- 音声と本体の約束は、`listen`（必須）・`listen_text`・`speak` の 3 つの関数と、やりとりする dict の形だけです（[VOICE_PROTOCOL.md](VOICE_PROTOCOL.md)。家庭モードとクロークモードで使う）
 - ラズパイと ESP32 の約束は、`PING` / `GET` / `PUT` / `DROP` と、ESP32 からの `DRY` の短い命令だけです（[docs/esp32-commands.md](docs/esp32-commands.md)）
 
 ## まず動かす（カメラも ESP32 もなしで試せる）
@@ -52,7 +52,7 @@ Hanger-system-forAll/
 ├─ README.md              ← この案内
 ├─ CONTRIBUTING.md        ← チームでの進め方（ブランチ・PR・担当・守ること）
 ├─ PROTOCOL.md            ← 画像処理と本体の約束（measure 関数）
-├─ VOICE_PROTOCOL.md      ← 音声認識と本体の約束（listen 関数。家庭モード用）
+├─ VOICE_PROTOCOL.md      ← 音声と本体の約束（listen / listen_text / speak。両モードで使う）
 ├─ FLOW.md                ← 処理の流れ（図）
 ├─ run.py                 ← 起動用（python3 run.py / python3 run.py --mode home）
 │
@@ -62,7 +62,7 @@ Hanger-system-forAll/
 │   ├─ config.py          設定（モード・ハンガー数・保存先・画像処理／音声のファイル・サイズと幅・機械のつなぎ方）
 │   ├─ store.py           登録・検索・保存（顔のデータは中身を見ずに預かるだけ）
 │   ├─ vision_client.py   画像処理のファイルを読み込み、measure を呼ぶ窓口
-│   ├─ voice_client.py    音声認識のファイルを読み込み、listen を呼ぶ窓口（だめならキーボード入力）
+│   ├─ voice_client.py    音声の窓口。ask（選択肢）/ ask_text（自由な言葉）/ say（案内）。だめならキーボード入力と画面表示
 │   ├─ machine.py         ESP32 へ命令を送り、ESP32 からの知らせ（DRY）を受け取る
 │   ├─ requirements.txt   必要なライブラリ（pyserial）
 │   └─ data/              登録データ（自動でできる。個人情報なので Git には入れない）
