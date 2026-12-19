@@ -4,6 +4,7 @@ body/data/
 # モデルファイル（大きいので各自ダウンロードする）
 vision/models/*
 !vision/models/.gitkeep
+vision/calibration.json
 *.pt
 *.onnx
 *_ncnn_model/

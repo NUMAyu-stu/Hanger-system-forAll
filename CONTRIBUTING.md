@@ -111,6 +111,7 @@ ESP32 のコードで守ること:
 python run.py                                   ← 起動して list / quit が通る
 python run.py --mode home                       ← 起動して 終わり で終われる
 python tools/check_vision.py vision/vision.py   ← 画像処理を変えたとき
+python -B -m unittest discover -s tools -p "test_vision_offline.py" -v  ← カメラ・モデルなしの合成テスト（NumPy が必要）
 ```
 
 ESP32 のスケッチを変えたときは、Arduino IDE で `esp32/hanger_esp32/hanger_esp32.ino` を開き、「検証」（✓ のボタン）でコンパイルが通ることを確かめてください。

@@ -391,20 +391,23 @@ class _LiveCapturePreview:
         """
         if self._last_frame is None or self.closed:
             return
-        from display import paint_name_badges
         cv2 = self.cv2
         frame = self._last_frame.copy()
         x, y, w, h = (int(v) for v in self._last_face_box) if self._last_face_box is not None else (32, 130, 180, 150)
         cv2.rectangle(frame, (x, y), (x + w, y + h), (40, 225, 60) if name else (80, 190, 255), 2)
         if outcome == "REGISTERED":
             title = "登録完了: " + (name or "")
+            ascii_title = "REGISTERED"
         elif outcome == "ALREADY_REGISTERED":
             title = "登録済み: " + (name or "")
+            ascii_title = "ALREADY REGISTERED"
         elif outcome == "MATCH" and name:
             title = "認証結果: " + name
+            ascii_title = "MATCH"
         else:
             title = "未登録 / Unknown"
-        frame = paint_name_badges(frame, [(title, x, max(90, y - 46), bool(name))])
+            ascii_title = "UNKNOWN"
+        frame = self._draw_badge(frame, title, ascii_title, x, max(90, y - 46), bool(name))
         cv2.rectangle(frame, (0, 0), (min(frame.shape[1], 900), 86), (16, 16, 16), -1)
         cv2.putText(frame, "RESULT - FROZEN FRAME", (12, 33),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
@@ -424,6 +427,41 @@ class _LiveCapturePreview:
                     break
             except cv2.error:
                 break
+
+    @staticmethod
+    def _draw_badge(frame: Any, label: str, ascii_fallback: str, x: int, y: int, matched: bool) -> Any:
+        import cv2
+        import numpy as np
+
+        color = (40, 200, 60) if matched else (60, 170, 240)
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+
+            font = None
+            for font_path in (
+                "C:/Windows/Fonts/meiryo.ttc",
+                "C:/Windows/Fonts/msgothic.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            ):
+                if Path(font_path).is_file():
+                    font = ImageFont.truetype(font_path, 24)
+                    break
+            if font is not None:
+                pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                draw = ImageDraw.Draw(pil_img)
+                bbox = draw.textbbox((0, 0), label, font=font)
+                tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                bx0 = max(8, min(x, frame.shape[1] - tw - 24))
+                by0 = max(90, min(y, frame.shape[0] - th - 16))
+                draw.rectangle([bx0, by0, bx0 + tw + 16, by0 + th + 12], fill=(20, 20, 20), outline=color[::-1], width=2)
+                draw.text((bx0 + 8, by0 + 4), label, font=font, fill=(255, 255, 255))
+                return cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+        except Exception:
+            pass
+        cv2.rectangle(frame, (max(8, x), max(90, y)), (min(frame.shape[1] - 8, max(8, x) + 320), max(90, y) + 36), (20, 20, 20), -1)
+        cv2.putText(frame, ascii_fallback, (max(14, x + 8), max(116, y + 26)), cv2.FONT_HERSHEY_SIMPLEX, 0.75, color, 2, cv2.LINE_AA)
+        return frame
 
     def close(self) -> None:
         if self.closed:
