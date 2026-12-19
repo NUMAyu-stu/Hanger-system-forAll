@@ -5,9 +5,12 @@
 //
 // ---- 受け取る命令（1 行 1 命令、改行で終わる）----
 //   PING         → PONG を返す（つながっているかの確認）
+//   STATUS       → 円盤の初期化状態・指令位置の確認
+//   SET:3        → 停止位置が 3 番だと目視確認したときに登録（円盤を動かさない）
+//   INIT         → 登録位置から 1 番へ低速で初期化。SET と INIT は OK に続き STATUS を返す
 //   GET:3        → 3 番のハンガーを取り出す        → motorGet(3)
-//   PUT:3:42.5   → 3 番の幅を 42.5cm に合わせる    → motorPut(3, 42.5)
-//   DROP:3       → 3 番の服を落とす                → onDropCommand(3)（hanger_esp32.ino）→ motorDrop(3)
+//   PUT:1:42.5   → 1 番の幅を 42.5cm に合わせる    → motorPut(1, 42.5)
+//   DROP:1       → DRY:1 に対して 1 回だけ解除を登録する。重複は受付済みの OK を返す
 //
 // ---- 返す返事（1 行）----
 //   PONG
@@ -15,8 +18,8 @@
 //   ERR:<理由>:<命令>               例 ERR:RANGE:GET:25
 //
 // ---- 自分から送る知らせ（1 行）----
-//   DRY:3        → 3 番の服が乾いた（hanger_esp32.ino から btSend で送る）
-//   ESP32 は自分の判断では落とさない。ラズパイが DROP:3 を返したときだけ落とす。
+//   DRY:1        → 1 番の服が乾いた（hanger_esp32.ino から btSend で送る）
+//   ESP32 は自分の判断では落とさない。ラズパイが DROP:1 を返したときだけ解除を受け付ける。
 //
 // 命令を増やす・変えるときは、ラズパイ側の body/machine.py も直す必要がある（チーム全員で決める）。
 
@@ -24,7 +27,9 @@
 #include "bt_command.h"
 #include "motor.h"
 #include "weight.h"
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 
 // 注意：#error の行は日本語にしない（読み飛ばされる行でもコンパイルエラーになるため）
 
@@ -40,9 +45,14 @@ static const int CMD_MAX = 32;               // 1 行の最大文字数。これ
 static const unsigned long WEIGHT_REPORT_INTERVAL_MS = 60UL * 1000UL;
 
 static BluetoothSerial SerialBT;
+static bool btReady = false;
 static String line = "";
 static bool overflow = false;
-static volatile bool dropLine = false;   // 切断されたら true。受信途中の行を捨てる（次の命令とつながらないように）
+// SPP のコールバックは別タスク。サーボ操作・受信データの破棄は loop で行う。
+static std::atomic<bool> dropLine{false};
+static std::atomic<bool> closePending{false};
+static bool draining = false;
+static bool sentOnConnection = false;
 
 static void handleCommand(const String &cmd);
 static void sendWeightReport();
@@ -52,32 +62,62 @@ static void onBtEvent(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
     Serial.println("[BT] ラズパイがつながりました");
     dropLine = true;
   } else if (event == ESP_SPP_CLOSE_EVT) {
-    Serial.println("[BT] ラズパイとの接続が切れました");
+    closePending = true;
     dropLine = true;
+    Serial.println("[BT] ラズパイとの接続が切れました");
   }
 }
 
 void btSetup() {
   SerialBT.register_callback(onBtEvent);
-  SerialBT.begin(BT_NAME);
+  btReady = SerialBT.begin(BT_NAME);
+  if (!btReady) {
+    Serial.println("[BT] Bluetooth start failed");
+    return;
+  }
   Serial.print("[BT] 待ち受け開始: ");
   Serial.println(BT_NAME);
 }
 
+bool btSessionActive() {
+  return btReady && !draining && !dropLine && !closePending && SerialBT.hasClient();
+}
+
+// 診断はオフライン時だけ。接続処理中・旧データ破棄中も許可しない。
+bool btDiagnosticOffline() {
+  return btReady && !draining && !dropLine && !closePending && !SerialBT.hasClient();
+}
+
 void btLoop() {
-  if (dropLine) {
-    dropLine = false;
+  if (!btReady) return;
+  static bool hadClient = false;
+  const bool closed = closePending.exchange(false);
+  const bool changed = dropLine.exchange(false);
+  const bool connected = SerialBT.hasClient();
+  const bool lost = closed || (hadClient && (!connected || changed));
+  hadClient = connected;
+  if (changed || lost || !connected) {
     line = "";
     overflow = false;
+    sentOnConnection = false;
   }
-  while (SerialBT.available()) {
+  if (lost) onBtDisconnect();
+  if (lost || draining || !connected) {
+    // 再接続までが短くても、前の接続の命令を受信 FIFO ごと破棄する。
+    for (int i = 0; i < CMD_MAX && SerialBT.available(); ++i) SerialBT.read();
+    draining = SerialBT.available() > 0;
+    if (!draining && connected) sendWeightReport();
+    return;
+  }
+  // 受信が続いても motorLoop に戻る。
+  for (int i = 0; i < CMD_MAX && btSessionActive() && SerialBT.available(); ++i) {
     char ch = SerialBT.read();
     if (ch == '\n') {
       if (overflow) {
         btSend("ERR:TOO_LONG");
       } else {
         line.trim();
-        if (line.length() > 0) handleCommand(line);
+        if (line.length() > 0 && btSessionActive()) handleCommand(line);
       }
       line = "";
       overflow = false;
@@ -93,7 +133,6 @@ void btLoop() {
 }
 
 static void sendWeightReport() {
-  static bool sentOnConnection = false;
   static unsigned long lastReportTime = 0;
   if (!SerialBT.hasClient()) {
     sentOnConnection = false;
@@ -123,10 +162,56 @@ static void sendWeightReport() {
   lastReportTime = now;
 }
 
-void btSend(const String &text) {
-  SerialBT.println(text);   // \r\n で終わる。ラズパイ側は \r を無視する
+bool btSend(const String &text) {
+  // println は CR と LF を加える。USB ログだけでは DRY を送った扱いにしない。
+  // 書き込み成功はラズパイ側での受信確認を意味しない。
+  const bool sent = btSessionActive() &&
+                    SerialBT.println(text) == text.length() + 2 && btSessionActive();
   Serial.print("-> ");
   Serial.println(text);
+  return sent;
+}
+
+static const char *motorResultReason(MotorCommandResult result) {
+  switch (result) {
+    case MotorCommandResult::NOT_READY:
+      return "NOT_READY";
+    case MotorCommandResult::QUEUE_FULL:
+      return "QUEUE_FULL";
+    case MotorCommandResult::UNSUPPORTED:
+      return "UNSUPPORTED";
+    case MotorCommandResult::INVALID_HANGER:
+    case MotorCommandResult::INVALID_WIDTH:
+      return "RANGE";
+    case MotorCommandResult::BUSY:
+      return "BUSY";
+    case MotorCommandResult::CALIBRATION_REQUIRED:
+      return "CALIBRATION_REQUIRED";
+    case MotorCommandResult::STORAGE:
+      return "STORAGE";
+    case MotorCommandResult::INIT_FAILED:
+      return "INIT_FAILED";
+    case MotorCommandResult::ACCEPTED:
+    case MotorCommandResult::ALREADY_ACCEPTED:
+    case MotorCommandResult::FIXED_HANGER:
+    default:
+      return "UNKNOWN";
+  }
+}
+
+static void replyMotorCommand(const String &cmd, MotorCommandResult result) {
+  if (result == MotorCommandResult::ACCEPTED ||
+      result == MotorCommandResult::ALREADY_ACCEPTED ||
+      result == MotorCommandResult::FIXED_HANGER) {
+    btSend("OK:" + cmd);
+    return;
+  }
+
+  String response = "ERR:";
+  response += motorResultReason(result);
+  response += ':';
+  response += cmd;
+  btSend(response);
 }
 
 static void handleCommand(const String &cmd) {
@@ -138,6 +223,32 @@ static void handleCommand(const String &cmd) {
     return;
   }
 
+  if (cmd == "STATUS") {
+    btSend(motorStatus());
+    return;
+  }
+
+  if (cmd == "INIT" || cmd.startsWith("SET:")) {
+    MotorCommandResult result;
+    if (cmd == "INIT") {
+      result = motorInit();
+    } else {
+      if (cmd.length() != 5 || cmd[4] < '0' || cmd[4] > '9') {
+        btSend("ERR:BAD:" + cmd);
+        return;
+      }
+      result = motorSetPosition(cmd[4] - '0');
+    }
+    replyMotorCommand(cmd, result);
+    if (result == MotorCommandResult::ACCEPTED) btSend(motorStatus());
+    return;
+  }
+
+  if (cmd.startsWith("INIT:") || cmd.startsWith("STATUS:")) {
+    btSend("ERR:BAD:" + cmd);
+    return;
+  }
+
   // 「種類:番号」または「種類:番号:肩幅」に分ける
   int p1 = cmd.indexOf(':');
   if (p1 < 0) {
@@ -145,24 +256,65 @@ static void handleCommand(const String &cmd) {
     return;
   }
   String kind = cmd.substring(0, p1);
+  if (kind != "GET" && kind != "PUT" && kind != "DROP") {
+    btSend("ERR:UNKNOWN:" + cmd);
+    return;
+  }
+
   int p2 = cmd.indexOf(':', p1 + 1);
   String numText = (p2 < 0) ? cmd.substring(p1 + 1) : cmd.substring(p1 + 1, p2);
-  int hanger = numText.toInt();
+  if (numText.length() == 0) {
+    btSend("ERR:BAD:" + cmd);
+    return;
+  }
+  for (unsigned int i = 0; i < numText.length(); i++) {
+    if (numText[i] < '0' || numText[i] > '9') {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+  }
+
+  int hanger = 0;
+  for (unsigned int i = 0; i < numText.length(); i++) {
+    // 直前の値は HANGER_COUNT 以下なので、多桁入力でも int はあふれない。
+    hanger = hanger * 10 + (numText[i] - '0');
+    if (hanger > HANGER_COUNT) break;
+  }
   if (hanger < 1 || hanger > HANGER_COUNT) {
     btSend("ERR:RANGE:" + cmd);
     return;
   }
 
   if (kind == "GET") {
-    btSend("OK:" + cmd);   // 先に受け付けたことを返す（動作に時間がかかってもラズパイを待たせない）
-    motorGet(hanger);
+    if (p2 >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+    replyMotorCommand(cmd, motorGet(hanger));
   } else if (kind == "PUT") {
-    float shoulderCm = (p2 < 0) ? 0 : cmd.substring(p2 + 1).toFloat();
-    btSend("OK:" + cmd);
-    motorPut(hanger, shoulderCm);
+    if (p2 < 0 || p2 == static_cast<int>(cmd.length()) - 1 || cmd.indexOf(':', p2 + 1) >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+
+    String widthText = cmd.substring(p2 + 1);
+    widthText.trim();
+    char *end = nullptr;
+    const char *start = widthText.c_str();
+    float shoulderCm = strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(shoulderCm) ||
+        widthText.indexOf('x') >= 0 || widthText.indexOf('X') >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+
+    replyMotorCommand(cmd, motorPut(hanger, shoulderCm));
   } else if (kind == "DROP") {
-    btSend("OK:" + cmd);
-    onDropCommand(hanger);
+    if (p2 >= 0) {
+      btSend("ERR:BAD:" + cmd);
+      return;
+    }
+    replyMotorCommand(cmd, onDropCommand(hanger));
   } else {
     btSend("ERR:UNKNOWN:" + cmd);
   }
