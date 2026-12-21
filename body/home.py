@@ -90,25 +90,15 @@ def make_dry_handler(mc):
     受信の途中で呼ばれるので、ここでは読み上げ（vc.say）も、返事待ち（ticket.wait）もしない。
     受信が止まらないように。ESP32 が断ったときは machine.py が理由を表示する。
 
-    DROP も、ほかの動かす命令と同じく、円盤の準備ができているときだけ送る（PR #40 レビュー③）。
-    ESP32 も DROP の前に自分で確かめるが、ラズパイ側でも準備ができていないのに解除を依頼しない。
-    ESP32 は乾燥が続く間 DRY を送り直すので、準備ができれば次の DRY で依頼する。
-    準備ができていない案内は、状態が変わったときだけ出す（DRY は 10 秒ごとに届くため）。
+    DROP も、ほかの動かす命令と同じく、円盤の準備ができているときだけ送る（PR #40 レビュー）。
+    その確認は machine.py が送る直前に最新の STATUS で行う（ここで覚えている状態は古いことがあるため）。
+    準備ができていなければ送らず、machine.py が理由を表示する（同じ表示は繰り返さない）。
+    ESP32 も DROP の前に自分で確かめる。
     """
-    told = {"status": None}
-
     def handle(line):
         n = parse_dry(line)
         if n is None:
             return
-        status = rack.status_of(mc)
-        if not rack.is_ready(status):
-            if told["status"] != status:
-                told["status"] = status
-                print(f"\n  ハンガー {n} が乾きましたが、円盤の準備ができていないので解除を依頼しません"
-                      f"（{rack.describe(status)}）", flush=True)
-            return
-        told["status"] = None
         print(f"\n  ハンガー {n} が乾きました → 解除を依頼します", flush=True)
         mc.send(f"DROP:{n}")
     return handle

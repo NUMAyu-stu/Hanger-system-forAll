@@ -48,7 +48,10 @@ STATUS_UNSUPPORTED = "UNSUPPORTED"  # STATUS を知らない古いスケッチ�
 
 # ERR:<理由> を利用者向けの言葉に直す（docs/esp32-commands.md。PR #27 の提案を含む）
 ERR_TEXT = {
-    "NOT_READY": "ハンガーの準備ができていません（円盤の初期化前、点検中、異常のあとなど）",
+    # NOT_READY の原因は円盤の初期化前だけではない（幅の校正前の PUT:1、解除が許可されていない DROP、
+    # 伸縮の復旧待ちなど。PR #27）。原因を決めつけず、status で確かめるよう案内する
+    "NOT_READY": "ハンガーの準備ができていません（円盤の初期化前、幅の校正前、復旧待ち、解除が許可されていないときなど）。"
+                 "status で状態を確かめてください",
     "BUSY": "ほかの動作や点検の最中です",
     "QUEUE_FULL": "命令がたまりすぎています。少し待ってからやり直してください",
     "RANGE": "番号か幅が、受け付けられる範囲の外です",
@@ -96,8 +99,9 @@ class Ticket:
       "OK"                     ESP32 が受け付けた（動作完了ではない）
       "ERR:<理由>:<命令>"      ESP32 が断った
       "STATUS:<状態>"          STATUS への返事
-      "NO_REPLY"               書き込めたが返事がない（届いたか不明。送り直さない）
-      "DISCARDED"              送らずに捨てた（切断前の命令・期限切れ・書き込み失敗）
+      "NO_REPLY"               結果不明: 返事がない、または書き込みの途中・直後に通信エラー（届いたかもしれない。送り直さない）
+      "DISCARDED"              送らずに捨てた（切断前の命令・期限切れ）
+      "NOT_READY_PI"           送る直前の STATUS で準備ができていなかったので、ラズパイが送らなかった
     """
 
     def __init__(self, text):
@@ -119,10 +123,30 @@ class Ticket:
         return self.result == "OK" or (self.result or "").startswith("STATUS:")
 
 
+MOTION_COMMANDS = ("GET:", "PUT:", "DROP:")   # 機構を動かす命令
+
+
+def is_motion(text):
+    return text.startswith(MOTION_COMMANDS)
+
+
+def status_allows_motion(status, require_status):
+    """この円盤の状態で、動かす命令を送ってよいか
+
+    READY のときだけ送る。STATUS を知らない古いスケッチ（UNSUPPORTED）には、
+    require_status が False のときだけ送る（config.RACK_REQUIRE_STATUS）。
+    """
+    if not isinstance(status, str):
+        return False
+    if status.startswith("READY:"):
+        return True
+    return status == STATUS_UNSUPPORTED and not require_status
+
+
 def open_machine(cfg):
     if cfg.MACHINE_MODE == "bt":
         return BtMachine(cfg.BT_PORT, cfg.BT_BAUD, cfg.BT_ACK_TIMEOUT, cfg.BT_RETRY_SEC,
-                         cfg.BT_CMD_EXPIRE_SEC)
+                         cfg.BT_CMD_EXPIRE_SEC, cfg.RACK_REQUIRE_STATUS)
     return PrintMachine()
 
 
@@ -183,9 +207,11 @@ class PrintMachine:
 class BtMachine:
     """Bluetooth の無線シリアルポート越しに ESP32 とやりとりする"""
 
-    def __init__(self, port, baud, ack_timeout, retry_sec, expire_sec=30.0):
+    def __init__(self, port, baud, ack_timeout, retry_sec, expire_sec=30.0, require_status=False):
         import serial   # pip install pyserial
         self.serial = serial
+        self.require_status = require_status
+        self._last_refused = None   # 準備ができていないと送らなかった最後の (命令, 状態)。同じ表示を繰り返さない
         self.port_name = port
         self.baud = baud
         self.ack_timeout = ack_timeout
@@ -294,12 +320,27 @@ class BtMachine:
             log(f"{text} を期限切れで破棄しました")
             ticket.finish("DISCARDED")
             return
+        if is_motion(text):
+            # 前に動かす命令を送ったあとなどは、覚えている READY が古いかもしれない。
+            # 送る直前に STATUS を聞き直し、READY のときだけ送る（PR #40 レビュー）
+            verdict = self.check_motion_ready()
+            if verdict == "DISCONNECTED":
+                ticket.finish("DISCARDED")
+                return
+            if verdict != "OK":
+                if self._last_refused != (text, self.rack_status):
+                    log(f"円盤の準備ができていないので {text} を送りません（状態: {self.rack_status}）")
+                    self._last_refused = (text, self.rack_status)
+                ticket.finish("NOT_READY_PI")
+                return
+            self._last_refused = None
         try:
             self.write_line(text)
         except (self.serial.SerialException, OSError) as e:
-            log(f"{text} の書き込み失敗（{e}）。再送しません")
+            # 書き込みの途中や直後のエラーでも、ESP32 に届いているかもしれない → 結果不明（送り直さない）
+            log(f"{text} の書き込み中に通信エラー（{e}）。届いたか分からないので、結果不明とします。再送しません")
             self.disconnect()
-            ticket.finish("DISCARDED")
+            ticket.finish("NO_REPLY")
             return
 
         reply = self.wait_reply(reply_matcher(text))
@@ -317,6 +358,27 @@ class BtMachine:
         else:
             log(f"{text} → ESP32 で受け付けられました（動作完了は未確認）")
             ticket.finish("OK")
+
+    def check_motion_ready(self):
+        """動かす命令の直前に、最新の STATUS で確かめる。送受信スレッドの中で呼ぶ
+
+        戻り値: "OK"（送ってよい）/ "NOT_READY"（送らない）/ "DISCONNECTED"（通信が切れた。送らない）
+        STATUS を知らない古いスケッチ（UNSUPPORTED）には聞き直さず、設定で決める。
+        """
+        if self.rack_status == STATUS_UNSUPPORTED:
+            return "OK" if status_allows_motion(self.rack_status, self.require_status) else "NOT_READY"
+        try:
+            self.write_line("STATUS")
+        except (self.serial.SerialException, OSError) as e:
+            log(f"STATUS を送れませんでした（{e}）")
+            self.disconnect()
+            return "DISCONNECTED"
+        reply = self.wait_reply(reply_matcher("STATUS"))
+        if self.ser is None:
+            return "DISCONNECTED"
+        if reply is None or reply.startswith("ERR:"):
+            return "NOT_READY"   # 状態が分からないときは動かさない
+        return "OK" if status_allows_motion(self.rack_status, self.require_status) else "NOT_READY"
 
     def set_status(self, status):
         """円盤の状態を覚え、呼ぶ側（表示）に STATUS:… の形で知らせる"""

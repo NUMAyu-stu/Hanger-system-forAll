@@ -13,14 +13,17 @@
 #      （聞き間違いで円盤が回らないように）。自動では送らない。返事がなくても送り直さない
 #   5. 確かめてから送るまでの間に、切断・再接続や状態の変化があったら、送らずに取り消して確認し直してもらう
 #      （確かめたのは前の接続・前の状態なので）。準備の確認も同じ: 確かめたときの接続でしか送らない
-#   6. 返事がないときは「動いたかどうか分からない」として案内する（動かなかったとは言わない）
+#   6. 返事がないとき・書き込み中に通信エラーが起きたときは「動いたかどうか分からない」として案内する
+#      （動かなかったとは言わない）
+#   7. 動かす命令は、送る直前に machine.py が STATUS を聞き直し、READY のときだけ送る
+#      （前の命令のあとなどで、覚えている READY が古いことがあるため）
 #
 # STATUS を知らない古いスケッチ（今の main のスケッチ）に動かす命令を送るかは、config.RACK_REQUIRE_STATUS で決める。
 
 import time
 
 from . import config
-from .machine import STATUS_UNKNOWN, STATUS_UNSUPPORTED, explain_error
+from .machine import STATUS_UNKNOWN, STATUS_UNSUPPORTED, explain_error, status_allows_motion
 
 INIT_POLL_SEC = 1.0      # 初期化中に STATUS を聞き直す間隔
 INIT_LIMIT_SEC = 30.0    # 初期化の完了をこの秒数まで待つ（過ぎても INIT は送り直さない）
@@ -78,11 +81,8 @@ def describe(status):
 
 
 def is_ready(status):
-    """動かす命令（GET / PUT / DROP）を送ってよい状態か"""
-    status = as_status(status)
-    if status.startswith("READY:"):
-        return True
-    return status == STATUS_UNSUPPORTED and not config.RACK_REQUIRE_STATUS
+    """動かす命令（GET / PUT / DROP）を送ってよい状態か（machine.py と同じ決まり）"""
+    return status_allows_motion(as_status(status), config.RACK_REQUIRE_STATUS)
 
 
 def make_status_handler():
@@ -119,6 +119,13 @@ def check_ready(mc, say):
         say("ESP32 につながっていません。電源と Bluetooth を確かめてください")
         return Ready(False)
     status = status_of(mc)
+    if not is_ready(status) and status != STATUS_UNSUPPORTED:
+        # 覚えている状態が古いだけかもしれない（動作が終わって READY に戻ったなど）。聞き直してから決める
+        t = mc.send("STATUS")
+        if t is not None:
+            t.wait(getattr(mc, "reply_timeout", 5.0))
+        status = status_of(mc)
+    # ここで READY でも、送る直前に machine.py がもう一度 STATUS で確かめる
     if is_ready(status):
         return Ready(True, session_of(mc))
     say("ハンガーの準備ができていないので、動かせません")
@@ -159,6 +166,10 @@ def report(ticket, mc, say, ok_text, fail_tail="", unknown_tail=""):
         return UNKNOWN
     if result == "DISCARDED":
         say("通信が切れた（つなぎ直した）ので、命令を取り消しました。状態を確かめてから、もう一度操作してください")
+    elif result == "NOT_READY_PI":
+        # 送る直前の STATUS で、準備ができていなかった（前の動作の途中など）。ESP32 には送っていない
+        say("ハンガーの準備ができていないので、動かしませんでした。少し待ってから、もう一度操作してください")
+        print(f"  （{describe(status_of(mc))}）")
     else:
         say(f"ハンガーが命令を受け付けませんでした。{explain_error(result)}")
         print(f"  （{result}）")
