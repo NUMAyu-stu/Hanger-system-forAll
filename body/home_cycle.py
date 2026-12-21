@@ -412,10 +412,12 @@ def wait_done(cfg, mc, limit_sec):
 def ready_for_new_garment(cfg, vc, mc, cycle):
     """「掛ける」の前に呼ぶ。前の服の手順が終わっていて、幅がゼロにあれば True"""
     n = cycle.hanger
-    # 落とす・自動でゼロに戻す途中なら、少しだけ終わるのを待つ（すぐ断らない）
-    deadline = time.monotonic() + getattr(cfg, "HOME_BUSY_WAIT_SEC", 5.0)
-    while cycle.drop_pending and time.monotonic() < deadline:
-        time.sleep(0.1)
+    # 落とす・自動でゼロに戻す途中なら、案内してから終わるのを待つ（すぐ断らない）
+    if cycle.drop_pending:
+        vc.say("前の服を落として、幅を戻しています。終わるまで少し待ちます")
+        deadline = time.monotonic() + getattr(cfg, "HOME_BUSY_WAIT_SEC", 20.0)
+        while cycle.drop_pending and time.monotonic() < deadline:
+            time.sleep(0.1)
     for text in cycle.pop_notices():
         vc.say(text)
     with cycle.lock:
