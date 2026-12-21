@@ -183,14 +183,16 @@ def main(argv=None):
     parser.add_argument("--env", choices=config.PROFILES,
                         help="dev: 開発 / test: 試験 / live: 本番（既定は環境変数 HANGER_ENV。なければ dev）")
     parser.add_argument("--voice", action="store_true",
-                        help="クロークモードを声で操作する（live ではいつも声。cloak_voice.py）")
+                        help="クロークモードを、その場だけ声で操作する（既定は body/config.py の CLOAK_INPUT。cloak_voice.py）")
     args = parser.parse_args(argv)
 
     # ESP32 にも登録データにも触る前に、環境と設定の組み合わせを確かめる（Issue #31）
     if args.env:
         profile.apply(args.env)
     print(profile.describe())
-    problems = profile.check(args.mode)
+    # クロークモードの操作のしかた。config.CLOAK_INPUT を、--voice のときだけその場で上書きする
+    cloak_input = "voice" if args.voice else config.CLOAK_INPUT
+    problems = profile.check(args.mode, cloak_input)
     if problems:
         print("この設定では起動できません:")
         for p in problems:
@@ -226,8 +228,8 @@ def main(argv=None):
         elif args.mode == "rack":
             run_rack(mc)
         else:
-            # 本番（live）では、クロークモードはいつも声で操作する（キーボードを使わない。Issue #38）
-            code = run_cloak(mc, voice=args.voice or config.PROFILE == "live") or 0
+            # live で "keyboard" のときは、上の profile.check で止めている（Issue #38）
+            code = run_cloak(mc, voice=cloak_input == "voice") or 0
     except KeyboardInterrupt:
         pass
     finally:

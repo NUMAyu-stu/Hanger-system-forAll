@@ -53,6 +53,14 @@ def data_dir_for(profile):
 # 起動時の引数でも選べる:  python run.py --mode home
 MODE = "cloak"
 
+# ---- クロークモードの操作のしかた ----
+# "keyboard": キーボードのコマンド（reg / get / face / del など。開発用）
+# "voice"   : 声で操作する（預けたい / 返して。body/cloak_voice.py。本番はこちら）
+# 起動時の --voice で、その場だけ "voice" にできる（MODE に対する --mode と同じ）。
+# live（本番）では "voice" でないと起動しない（キーボードのコマンドは本番で使わないため。docs/profiles.md）
+CLOAK_INPUTS = ("keyboard", "voice")
+CLOAK_INPUT = "keyboard"
+
 
 # ---- ハンガーと保存先 ----
 HANGER_COUNT = 4                       # esp32/hanger_esp32/bt_command.h の HANGER_COUNT と同じにする

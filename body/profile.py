@@ -39,8 +39,11 @@ def inside(child, parent):
         return False
 
 
-def check(mode):
-    """今の設定で、mode（cloak / home / rack）を起動してよいか。問題の一覧（空なら起動してよい）"""
+def check(mode, cloak_input=None):
+    """今の設定で、mode（cloak / home / rack）を起動してよいか。問題の一覧（空なら起動してよい）
+
+    cloak_input はクロークモードの操作のしかた（起動時の --voice で上書きした値）。None なら config.CLOAK_INPUT
+    """
     p = config.PROFILE
     if p not in config.PROFILES:
         return [f"環境 {p!r} は使えません（{' / '.join(config.PROFILES)} のどれか。HANGER_ENV か --env で選ぶ）"]
@@ -52,6 +55,9 @@ def check(mode):
         problems.append(f"{p} なのに、本番（live）の登録データのフォルダ {live_dir} を指しています")
     if p == "test" and config.MACHINE_MODE != "print":
         problems.append("test では機械を動かしません。MACHINE_MODE は \"print\" にしてください")
+    cloak_input = cloak_input or config.CLOAK_INPUT
+    if mode == "cloak" and cloak_input not in config.CLOAK_INPUTS:
+        problems.append(f"CLOAK_INPUT {cloak_input!r} は使えません（{' / '.join(config.CLOAK_INPUTS)} のどれか）")
 
     if p == "live":
         if inside(data_dir, config.REPO):
@@ -62,6 +68,9 @@ def check(mode):
             problems.append("live では ESP32 につなぎます。MACHINE_MODE は \"bt\" にしてください")
         if mode in ("cloak", "home") and Path(config.VOICE_FILE).name == "fake_voice.py":
             problems.append("live で仮の音声（tools/fake_voice.py）は使えません。VOICE_FILE を本物にしてください")
+        if mode == "cloak" and cloak_input == "keyboard":
+            problems.append("live ではクロークモードを声で操作します（キーボードのコマンドは使いません）。"
+                            "CLOAK_INPUT を \"voice\" にするか、--voice を付けてください")
         if mode == "cloak" and Path(config.VISION_FILE).name == "fake_vision.py":
             problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
     return problems
