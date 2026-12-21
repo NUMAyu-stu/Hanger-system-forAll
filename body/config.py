@@ -101,6 +101,7 @@ HOME_CONFIRM_WORD = "動かして"
 # どちらでも、記録が壊れている・食い違うときは "reset" と同じにする
 HOME_RECONNECT = "resume"
 HOME_ZERO_WAIT_SEC = 30.0   # 幅をゼロに戻す命令のあと、動き終わる（STATUS が READY になる）のを待つ秒数
+HOME_DROP_WAIT_SEC = 30.0   # 落とす命令のあと、落とし終わる（STATUS が READY に戻る）のを待つ秒数。過ぎたら自動でゼロに戻さない
 
 
 # ---- 機械（ラズパイ ─Bluetooth Classic─ ESP32）----

@@ -497,10 +497,10 @@ class VisionCheckerTests(unittest.TestCase):
             # DROP は「服を掛けた」工程のときだけ送る（home_cycle.py）。その工程にしてから乾燥を知らせる
             cycle.set("hanging", 42.0)
             active_machine.on_event("DRY:1")
-            # 返事の処理は別のスレッドで行う。工程が進む（記録が書き終わる）まで待つ
+            # 返事の処理は別のスレッドで行う。落としたあとの処理（自動のゼロ戻し）が終わるまで待つ
             import time
             for _ in range(100):
-                if cycle.stage == "dropping":
+                if not cycle.drop_pending:
                     break
                 time.sleep(0.02)
             with cycle.lock:   # 記録はロックを持ったまま書くので、ロックが取れれば書き終わっている
@@ -518,7 +518,8 @@ class VisionCheckerTests(unittest.TestCase):
             main_module.main(["--mode", "home"])
 
         self.assertIn("乾燥: 完了", output.getvalue())
-        machine.send.assert_called_once_with("DROP:1")
+        # DROP は 1 回だけ。落とし終わったら自動で幅をゼロ位置へ戻す（docs/design-and-flow.md 6 章）
+        self.assertEqual([c.args[0] for c in machine.send.call_args_list], ["DROP:1", "ZERO:1"])
         machine.close.assert_called_once_with()
 
 

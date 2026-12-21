@@ -60,6 +60,8 @@ def run_home(cfg, mc, cycle=None):
     while True:
         # 新しい接続（起動時の最初の接続・再接続）を見つけたら、ゼロ調整か、記録した工程に合わせる
         home_cycle.watch_connection(cfg, vc, mc, cycle)
+        for text in cycle.pop_notices():   # 落としたあとの自動のゼロ戻しなど、別のスレッドからの案内を読み上げる
+            vc.say(text)
         cmd = vc.ask("何をしますか？", commands)
         if cmd is None and live:
             # 本番では、聞き取れなくても終わらず、また聞く（キーボードで終わらせる手段がないため）
@@ -117,10 +119,11 @@ def do_hang(cfg, vc, mc, vision_cache=None, cycle=None):
         print(f"  （機械なしで試すときは「{CMD_FAKE_DRY}」で、乾いたことにできます）")
 
 
-def make_dry_handler(mc, cycle=None):
+def make_dry_handler(mc, cycle=None, cfg=None):
     """家庭モード: ESP32 から DRY:番号 が来たら DROP:番号 を返す
 
     cycle（工程の記録）があれば、服を掛けた工程のときだけ 1 回送る（home_cycle.make_drop_requester）。
+    cfg も渡すと、落とし終わったあとに自動で幅をゼロ位置へ戻す。
     なければ、来るたびに送る（試験用の古い動き）。
 
     受信の途中で呼ばれるので、ここでは読み上げ（vc.say）も、返事待ち（ticket.wait）もしない。
@@ -131,7 +134,7 @@ def make_dry_handler(mc, cycle=None):
     準備ができていなければ送らず、machine.py が理由を表示する（同じ表示は繰り返さない）。
     ESP32 も DROP の前に自分で確かめる。
     """
-    request = home_cycle.make_drop_requester(mc, cycle) if cycle is not None else None
+    request = home_cycle.make_drop_requester(mc, cycle, cfg) if cycle is not None else None
 
     def handle(line):
         n = parse_dry(line)

@@ -203,7 +203,7 @@ def main(argv=None):
     if args.mode == "home":
         # 家庭モードの工程の記録（服 1 枚ごとの循環。home_cycle.py）。DRY → DROP もこれを見て 1 回だけ
         cycle = open_cycle(config)
-        on_dry = make_dry_handler(mc, cycle)
+        on_dry = make_dry_handler(mc, cycle, config)
     else:
         on_dry = make_cloak_dry_handler()
     on_weight = make_weight_handler(config.SHOW_WEIGHT_REPORT)

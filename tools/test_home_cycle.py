@@ -107,17 +107,17 @@ class Base(unittest.TestCase):
     def run_home(self, answers, cycle=None):
         vc = Voice(answers)
         cycle = cycle or self.cycle()
-        self.mc.on_event = home.make_dry_handler(self.mc, cycle)
+        self.mc.on_event = home.make_dry_handler(self.mc, cycle, self.cfg)
         with patch.object(home, "Voice", lambda _path: vc), contextlib.redirect_stdout(io.StringIO()):
             home.run_home(self.cfg, self.mc, cycle)
         return vc, cycle
 
-    def dry(self, cycle):
-        """乾燥の知らせを入れ、返事の処理（別スレッド）が終わるまで待つ"""
-        handler = home.make_dry_handler(self.mc, cycle)
+    def dry(self, cycle, auto_zero=True):
+        """乾燥の知らせを入れ、返事の処理（別スレッド。落としたあとの自動のゼロ戻しも）が終わるまで待つ"""
+        handler = home.make_dry_handler(self.mc, cycle, self.cfg if auto_zero else None)
         with contextlib.redirect_stdout(io.StringIO()):
             handler("DRY:1")
-            for _ in range(100):
+            for _ in range(500):
                 if not cycle.drop_pending:
                     break
                 time.sleep(0.01)
@@ -134,16 +134,38 @@ class WholeCycle(Base):
         _, cycle = self.run_home([GO, "掛ける", "M", GO, "終わり"], cycle)
         self.assertEqual(self.mc.moves(), ["ZERO:1", "PUT:1:42.0"])
         self.assertEqual((cycle.stage, self.record()["stage"]), ("hanging", "hanging"))
-        # 乾いた → 1 回だけ落とす
+        # 乾いた → 1 回だけ落とす → 落とし終わったら自動で幅をゼロ位置へ
+        self.mc.sent.clear()
         self.dry(cycle)
         self.dry(cycle)
-        self.assertEqual(self.mc.moves().count("DROP:1"), 1)
+        self.assertEqual(self.mc.moves(), ["DROP:1", "ZERO:1"])
+        self.assertEqual(cycle.stage, "idle")
+        self.assertTrue(any("服を落としました" in t for t in cycle.notices))
+        # 2 枚目: ゼロに戻っているので、そのまま掛けられる
+        self.mc.sent.clear()
+        vc, _ = self.run_home(["掛ける", "L", GO, "終わり"], cycle)
+        self.assertEqual(self.mc.moves(), ["PUT:1:46.0"])
+        self.assertEqual(cycle.stage, "hanging")
+        self.assertTrue(vc.heard("服を落としました"))   # 別スレッドの案内は、次の受付で読み上げる
+
+    def test_drop_without_auto_zero_asks_on_next_garment(self):
+        # 自動で戻せなかった（落とし終わったか分からない）ときは、次の「掛ける」で確かめてから戻す
+        cycle = self.cycle()
+        cycle.set("hanging", 42.0)
+        cycle.seen_session = self.mc.session
+        self.dry(cycle, auto_zero=False)
         self.assertEqual(cycle.stage, "dropping")
-        # 2 枚目: 服が残っていないか確かめ → ゼロに戻す → 掛ける
         self.mc.sent.clear()
         self.run_home(["掛ける", "はい", GO, "L", GO, "終わり"], cycle)
         self.assertEqual(self.mc.moves(), ["ZERO:1", "PUT:1:46.0"])
-        self.assertEqual(cycle.stage, "hanging")
+
+    def test_auto_zero_unsupported_goes_idle(self):
+        cycle = self.cycle()
+        cycle.set("hanging", 42.0)
+        self.mc.replies["ZERO:"] = "ERR:UNKNOWN"
+        self.dry(cycle)
+        self.assertEqual(cycle.stage, "idle")
+        self.assertFalse(cycle.zero_supported)
 
     def test_next_garment_refused_while_drying(self):
         cycle = self.cycle()
@@ -169,7 +191,7 @@ class WholeCycle(Base):
         self.assertEqual(cycle.stage, "hanging")
         del self.mc.replies["DROP:"]
         self.dry(cycle)
-        self.assertEqual(cycle.stage, "dropping")
+        self.assertEqual(cycle.stage, "idle")        # 落とし終わって、自動でゼロに戻った
         self.assertEqual(self.mc.sent.count("DROP:1"), 2)
 
     def test_drop_no_reply_is_not_resent(self):
@@ -250,14 +272,24 @@ class Reconnect(Base):
 
     def test_resume_realigns_width_and_keeps_drying(self):
         vc, cycle = self.run_home([GO, "終わり"], self.hanging_cycle())
-        self.assertEqual(self.mc.moves(), ["PUT:1:44.0"])
+        # 設計 6.2: 案内 → ゼロ位置 → 記録した幅 → 乾燥待ち
+        self.assertEqual(self.mc.moves(), ["ZERO:1", "PUT:1:44.0"])
         self.assertEqual(cycle.stage, "hanging")
-        self.assertTrue(vc.heard("記録があります"))
+        self.assertTrue(vc.heard("服を乾かす工程から続けます"))
 
-    def test_resume_without_realign(self):
-        _, cycle = self.run_home(["やめる", "終わり"], self.hanging_cycle())
-        self.assertEqual(self.mc.moves(), [])
-        self.assertEqual(cycle.stage, "hanging")
+    def test_resume_declined_resets(self):
+        # 合わせ直さないなら、記録どおりに続けられないのでリセット（服を外してもらってからゼロ位置）
+        vc, cycle = self.run_home(["やめる", "はい", GO, "終わり"], self.hanging_cycle())
+        self.assertEqual(self.mc.moves(), ["ZERO:1"])
+        self.assertEqual(cycle.stage, "idle")
+        self.assertTrue(vc.heard("最初からやり直します"))
+
+    def test_resume_put_refused_resets(self):
+        self.mc.replies["PUT:1:44.0"] = "ERR:RANGE"
+        vc, cycle = self.run_home([GO, "はい", GO, "終わり"], self.hanging_cycle())
+        self.assertEqual(self.mc.moves(), ["ZERO:1", "PUT:1:44.0", "ZERO:1"])
+        self.assertEqual(cycle.stage, "idle")
+        self.assertTrue(vc.heard("合わせ直せなかったので"))
 
     def test_reset_policy(self):
         self.cfg.HOME_RECONNECT = "reset"
@@ -271,13 +303,25 @@ class Reconnect(Base):
         cycle.set("dropping")
         cycle.seen_session = self.mc.session
         self.mc.reconnect()
-        vc, cycle = self.run_home(["はい", GO, "終わり"], cycle)
+        vc, cycle = self.run_home([GO, "終わり"], cycle)
         self.assertEqual(self.mc.moves(), ["ZERO:1"])
-        self.assertTrue(vc.heard("落ちたかどうかは分かりません"))
+        self.assertEqual(cycle.stage, "idle")
+        self.assertTrue(vc.heard("落とす工程のあとから続けます"))
 
-    def test_idle_reconnect_zeroes_again(self):
+    def test_idle_reconnect_does_not_move(self):
+        # 設計 6.2: 幅を決める前（PUT の前）に切れたら、動かさずに「掛ける」から
         cycle = self.cycle()
         cycle.set("idle")
+        cycle.seen_session = self.mc.session
+        self.mc.reconnect()
+        vc, cycle = self.run_home(["終わり"], cycle)
+        self.assertEqual(self.mc.moves(), [])
+        self.assertEqual(cycle.stage, "idle")
+        self.assertTrue(vc.heard("次の服を掛けるところから続けます"))
+
+    def test_zeroing_reconnect_zeroes_again(self):
+        cycle = self.cycle()
+        cycle.set("zeroing")
         cycle.seen_session = self.mc.session
         self.mc.reconnect()
         self.run_home([GO, "終わり"], cycle)
@@ -288,7 +332,7 @@ class Reconnect(Base):
         cycle = self.cycle()
         self.assertEqual((cycle.stage, cycle.width_cm), ("hanging", 45.0))
         self.run_home([GO, "終わり"], cycle)
-        self.assertEqual(self.mc.moves(), ["PUT:1:45.0"])
+        self.assertEqual(self.mc.moves(), ["ZERO:1", "PUT:1:45.0"])
 
     def test_broken_or_inconsistent_record_resets(self):
         bad = ["{broken", json.dumps({"stage": "flying"}),
