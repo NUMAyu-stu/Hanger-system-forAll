@@ -815,6 +815,83 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
         self.assertEqual(voice._match_choice("はいはい", ["はい", "いいえ"]), "はい")
         self.assertIsNone(voice._match_choice("いいえ" * 5, ["はい", "いいえ"]))
 
+    def test_ready_beep_is_disabled_by_default(self):
+        beeps = []
+        fake_winsound = SimpleNamespace(Beep=lambda freq, dur: beeps.append((freq, dur)))
+        env = {
+            "AZURE_SPEECH_KEY": "k",
+            "AZURE_SPEECH_REGION": "japaneast",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.dict(sys.modules, {"winsound": fake_winsound}),
+            patch.object(voice, "_get_worker"),
+            patch.object(voice, "_speak"),
+            patch.object(voice, "_recognize_mic", return_value=("はい", False)),
+        ):
+            res = voice.listen("確認", ["はい", "いいえ"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(beeps, [])
+
+    def test_retry_skips_when_under_six_seconds_and_runs_when_sufficient(self):
+        def run_with_elapsed(elapsed_after_first: float) -> list[str]:
+            speak_calls = []
+            clock = {"now": 100.0}
+
+            def fake_speak(text, _deadline):
+                speak_calls.append(text)
+
+            def fake_rec(_deadline, phrases=None):
+                clock["now"] = 100.0 + elapsed_after_first
+                return "", False
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "AZURE_SPEECH_KEY": "k",
+                        "AZURE_SPEECH_REGION": "japaneast",
+                        "VOICE_TIMEOUT_SEC": "15",
+                        "VOICE_READY_BEEP": "0",
+                    },
+                ),
+                patch.object(voice, "_get_worker"),
+                patch.object(voice, "_speak", side_effect=fake_speak),
+                patch.object(voice, "_recognize_mic", side_effect=fake_rec),
+                patch.object(voice.time, "monotonic", side_effect=lambda: clock["now"]),
+            ):
+                res = voice.listen("選んでください", ["はい", "いいえ"])
+            self.assertFalse(res["ok"])
+            return speak_calls
+
+        # Deadline = 114.65s; 10.15s elapsed leaves 4.5s (< 6.0s) -> skip retry
+        self.assertEqual(run_with_elapsed(10.15), ["選んでください"])
+        # 6.65s elapsed leaves 8.0s (>= 6.0s) -> run retry prompt
+        self.assertEqual(run_with_elapsed(6.65), ["選んでください", voice._RETRY_PROMPT])
+
+    def test_cloak_and_home_width_aliases_accept_natural_phrases_and_reject_negations(self):
+        accepted = (
+            ("お預けしたい", ["預けたい", "返して", "キャンセル"], "預けたい"),
+            ("返してください", ["預けたい", "返して", "キャンセル"], "返して"),
+            ("顔でお願いします", ["顔", "名前", "キャンセル"], "顔"),
+            ("名前で", ["顔", "名前", "キャンセル"], "名前"),
+            ("サイズでお願いします", ["サイズ", "センチ", "登録した人", "カメラ", "やめる"], "サイズ"),
+            ("カメラで", ["サイズ", "センチ", "登録した人", "カメラ", "やめる"], "カメラ"),
+        )
+        for text, choices, expected in accepted:
+            with self.subTest(accepted=text):
+                self.assertEqual(voice._match_choice(text, choices), expected)
+
+        rejected = (
+            ("預けない", ["預けたい", "返して", "キャンセル"]),
+            ("返さない", ["預けたい", "返して", "キャンセル"]),
+            ("顔か名前", ["顔", "名前", "キャンセル"]),
+            ("サイズじゃない", ["サイズ", "センチ", "登録した人", "カメラ", "やめる"]),
+        )
+        for text, choices in rejected:
+            with self.subTest(rejected=text):
+                self.assertIsNone(voice._match_choice(text, choices))
+
 
 if __name__ == "__main__":
     unittest.main()

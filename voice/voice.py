@@ -31,7 +31,7 @@ _DEFAULT_TIMEOUT_SECONDS = 15.0
 _MAX_TIMEOUT_SECONDS = 30.0
 _MAX_DIAGNOSTIC_TIMEOUT_SECONDS = 60.0
 _TIMEOUT_CLEANUP_RESERVE_SEC = 0.35
-_MIN_RETRY_REMAINING_SEC = 3.5
+_MIN_RETRY_REMAINING_SEC = 6.0
 _DEFAULT_TTS_VOICE = "ja-JP-NanamiNeural"
 _MAX_ATTEMPTS = 2
 _RETRY_PROMPT = "もう一度お願いします。"
@@ -699,6 +699,105 @@ _CHOICE_ALIASES: dict[str, frozenset[str]] = {
             "ちがいます",
         )
     ),
+    "預けたい": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "預けたい",
+            "預けたいです",
+            "服を預けたい",
+            "服を預けたいです",
+            "預ける",
+            "預けます",
+            "お預け",
+            "お預けしたい",
+            "お預けしたいです",
+            "お預けします",
+            "預けお願いします",
+        )
+    ),
+    "返して": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "返して",
+            "返してください",
+            "返して下さい",
+            "受け取り",
+            "受け取りたい",
+            "受け取りたいです",
+            "受け取る",
+            "受け取ります",
+            "お受け取り",
+            "お受け取りしたい",
+            "お受け取りしたいです",
+            "取り出したい",
+            "取り出して",
+        )
+    ),
+    "顔": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "顔",
+            "顔で",
+            "顔です",
+            "顔お願いします",
+            "顔でお願いします",
+            "顔認証",
+            "顔認証で",
+        )
+    ),
+    "名前": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "名前",
+            "名前で",
+            "名前です",
+            "名前お願いします",
+            "名前でお願いします",
+            "お名前",
+            "お名前で",
+        )
+    ),
+    "サイズ": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "サイズ",
+            "サイズで",
+            "サイズです",
+            "サイズでお願いします",
+            "服のサイズ",
+        )
+    ),
+    "センチ": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "センチ",
+            "センチで",
+            "センチです",
+            "センチでお願いします",
+            "数値",
+            "数値で",
+        )
+    ),
+    "登録した人": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "登録した人",
+            "登録した人で",
+            "登録済み",
+            "登録済みの人",
+            "登録の人",
+        )
+    ),
+    "カメラ": frozenset(
+        _normalize_choice(phrase)
+        for phrase in (
+            "カメラ",
+            "カメラで",
+            "カメラです",
+            "カメラでお願いします",
+            "カメラ測定",
+        )
+    ),
 }
 
 
@@ -731,7 +830,7 @@ def _match_choice(text: str, choices: list[str]) -> str | None:
 
 
 def _play_ready_beep() -> None:
-    if os.environ.get("VOICE_READY_BEEP", "1") == "0":
+    if os.environ.get("VOICE_READY_BEEP", "0").strip() != "1":
         return
     try:
         import winsound
