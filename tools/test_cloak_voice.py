@@ -375,7 +375,7 @@ class IdleReception(Base):
         self._live.stop()
         self._live = patch.object(config, "PROFILE", "dev")
         self._live.start()
-        with patch("builtins.input", lambda _p="": "終わり"), contextlib.redirect_stdout(io.StringIO()):
+        with patch("builtins.input", lambda _p="": "quit"), contextlib.redirect_stdout(io.StringIO()):
             cloak_voice.run(self.cfg, self.st, StubVision([]), self.vc, RecordingMachine(), allow_quit=True)
         self.assertEqual(len(self.g["LISTENS"]), 1)
 

@@ -23,6 +23,7 @@
 import time
 
 from . import config
+from .keyboard_keys import normalize
 from .machine import STATUS_UNKNOWN, STATUS_UNSUPPORTED, explain_error, status_allows_motion
 
 INIT_POLL_SEC = 1.0      # 初期化中に STATUS を聞き直す間隔
@@ -181,7 +182,7 @@ def report(ticket, mc, say, ok_text, fail_tail="", unknown_tail=""):
 def confirm(question):
     """キーボードで yes と入力したときだけ True（音声では受け付けない）"""
     try:
-        answer = input(f"  {question}\n  よければ yes と入力してください: ").strip().lower()
+        answer = normalize(input(f"  {question}\n  よければ yes と入力してください: "))
     except EOFError:
         return False
     if answer != "yes":

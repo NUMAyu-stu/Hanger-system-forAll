@@ -477,7 +477,7 @@ class VisionCheckerTests(unittest.TestCase):
             patch.object(config, "DATA_FILE", Path(directory) / "people.json"),
             patch.object(main_module.machine, "open_machine",
                          return_value=machine),
-            patch("builtins.input", side_effect=["終わり"]),
+            patch("builtins.input", side_effect=["quit"]),
             contextlib.redirect_stdout(output),
         ):
             main_module.main(["--mode", "home"])

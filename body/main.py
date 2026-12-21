@@ -32,6 +32,7 @@
 import argparse
 
 from . import cloak_voice, config, machine, profile, rack
+from .keyboard_keys import read_half_width
 from .home import make_dry_handler, open_cycle, parse_dry, run_home
 from .store import Store, StoreError, StoreSaveError
 from .voice_client import Voice
@@ -265,16 +266,15 @@ def run_cloak(mc, voice=False):
         print(f"  声で操作します / [円盤] {rack.describe(mc.rack_status)}")
         cloak_voice.run(config, st, vs, vc, mc, allow_quit=config.PROFILE != "live")
         return None
-    print("コマンド: reg <名前> / get <名前> / face / del <名前> / list / status / set <番号> / init / quit")
+    print("コマンド（半角英数字。名前も sato のように半角）: reg <名前> / get <名前> / face / del <名前> / list / status / set <番号> / init / quit")
     print(f"  [円盤] {rack.describe(mc.rack_status)}")
 
     while True:
-        try:
-            line = input("> ").strip()
-        except EOFError:
+        line = read_half_width("> ")
+        if line is None:
             break
         cmd, _, arg = line.partition(" ")
-        arg = arg.strip()
+        cmd, arg = cmd.lower(), arg.strip()
 
         if run_rack_command(mc, cmd, arg):
             continue
@@ -315,11 +315,11 @@ def run_rack(mc):
     print("コマンド: status / set <番号> / init / quit")
     print(f"  [円盤] {rack.describe(mc.rack_status)}")
     while True:
-        try:
-            line = input("> ").strip()
-        except EOFError:
+        line = read_half_width("> ")
+        if line is None:
             break
         cmd, _, arg = line.partition(" ")
+        cmd = cmd.lower()
         if cmd == "quit":
             break
         if not run_rack_command(mc, cmd, arg.strip()) and cmd != "":

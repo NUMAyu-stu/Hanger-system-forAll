@@ -5,16 +5,21 @@
 # 本体の config.py の VISION_FILE をこのファイルにすれば使える。
 #
 # 本体で reg / face を打つと「カメラの前にいる人の名前」を聞いてくる。
-#   名前を入力 → その人が立っている想定で測定成功
+#   名前を半角英数字で入力 → その人が立っている想定で測定成功（例: sato。全角は半角に直す）
 #   何も入れずに Enter → 「顔が映らなかった」失敗
 #   ! だけ入力 → 両肩が映らなかった失敗（肩を測るときだけ）
 
 import random
+import unicodedata
 import zlib
 
 
 def measure(want_shoulder, known):
-    name = input("  （仮）カメラの前にいる人の名前: ").strip()
+    while True:
+        name = unicodedata.normalize("NFKC", input("  （仮）カメラの前にいる人の名前（半角英数字）: ")).strip()
+        if name.isascii():
+            break
+        print("  半角英数字で入力してください（日本語は使えません）")
 
     if name == "":
         return {"ok": False, "message": "顔が十分に映っていません（仮：誰も立っていない想定）"}
