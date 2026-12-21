@@ -9,10 +9,14 @@
 #
 # ハンガーが動くのは、サイズと確認の言葉の 2 つを聞いたあとだけ。聞き間違い 1 回では動かない。
 #
-# 画像処理（measure）は使わない。円盤も使わない（GET は送らない）。
+# 画像処理（measure）は使わない。GET は送らない。
+# ただし PR #27 の ESP32 は、円盤の初期化前は PUT:1 / DROP:1 も断る（落とす前に円盤を 1 番へ回すため）。
+# そこで起動時に円盤の状態を表示し、準備ができていなければハンガーを動かさずに案内する（rack.check_ready）。
+# 初期化は音声では受け付けない。キーボードの「python run.py --mode rack」で行う（家庭モードでの初期化の方法はチームで検討中）。
 # 音声で聞き取れないときは、キーボード入力に切り替える。案内は vc.say で画面に出し、音声があれば読み上げる（voice_client.py）。
 # ESP32 は自分の判断では落とさない。落とすかどうかはラズパイがモードを見て決める（docs/esp32-commands.md）。
 
+from . import rack
 from .voice_client import Voice
 
 CANCEL = "やめる"
@@ -26,6 +30,9 @@ def run_home(cfg, mc):
     print(f"家庭モード / 音声: {vc.path.name} / 機械: {cfg.MACHINE_MODE} / ハンガー {cfg.HOME_HANGER}")
     if vc.load_error:
         print("  注意:", vc.load_error, "（キーボード入力だけで動きます）")
+    print(f"  [円盤] {rack.describe(mc.rack_status)}")
+    if not rack.is_ready(mc.rack_status) and mc.connected:
+        print("  （初期化は、家庭モードを終えて python run.py --mode rack で行います）")
 
     commands = [CMD_HANG, CMD_QUIT]
     if cfg.MACHINE_MODE == "print":
@@ -43,6 +50,10 @@ def run_home(cfg, mc):
 
 def do_hang(cfg, vc, mc):
     n = cfg.HOME_HANGER
+    # サイズを聞く前に確かめる（答えてから「動かせません」にならないように）
+    ready = rack.check_ready(mc, vc.say)
+    if not ready:
+        return
     sizes = list(cfg.HOME_SIZE_CM)
     size = vc.ask("服のサイズを言ってください", sizes + [CANCEL])
     if size is None or size == CANCEL:
@@ -57,9 +68,18 @@ def do_hang(cfg, vc, mc):
         vc.say("やめました。ハンガーは動かしていません")
         return
 
-    vc.say(f"ハンガー {n} の幅を {cm} センチに合わせます")
-    mc.send(f"PUT:{n}:{cm}")
-    vc.say("幅が変わったら、服を掛けてください。乾いたら自動で落とします")
+    # ESP32 が受け付けたときだけ「幅が変わったら掛けて」と案内する（断られたのに待たせないように）。
+    # 確かめてから送るまでの間（音声で答えている間）に接続が変わったら、送らずに取り消す
+    result = rack.report(rack.send_checked(mc, f"PUT:{n}:{cm}", ready), mc, vc.say,
+                         ok_text=f"ハンガー {n} の幅を {cm} センチに合わせます")
+    if result == rack.NOT_DONE:
+        vc.say("ハンガーの幅は変わりません")
+        return
+    if result == rack.UNKNOWN:
+        # 返事がないだけで、届いて動いているかもしれない。「変わりません」とは言わない
+        vc.say("幅が変わったか分かりません。動きが止まったのを確かめてから、服を掛けてください")
+        return
+    vc.say("幅が変わったら、服を掛けてください。乾燥の通知を受けたらロック解除を依頼します")
     if cfg.MACHINE_MODE == "print":
         print(f"  （機械なしで試すときは「{CMD_FAKE_DRY}」で、乾いたことにできます）")
 
@@ -67,13 +87,19 @@ def do_hang(cfg, vc, mc):
 def make_dry_handler(mc):
     """家庭モード: ESP32 から DRY:番号 が来たら DROP:番号 を返す
 
-    受信の途中で呼ばれるので、ここでは読み上げ（vc.say）をしない。読み上げで受信が止まらないように。
+    受信の途中で呼ばれるので、ここでは読み上げ（vc.say）も、返事待ち（ticket.wait）もしない。
+    受信が止まらないように。ESP32 が断ったときは machine.py が理由を表示する。
+
+    DROP も、ほかの動かす命令と同じく、円盤の準備ができているときだけ送る（PR #40 レビュー）。
+    その確認は machine.py が送る直前に最新の STATUS で行う（ここで覚えている状態は古いことがあるため）。
+    準備ができていなければ送らず、machine.py が理由を表示する（同じ表示は繰り返さない）。
+    ESP32 も DROP の前に自分で確かめる。
     """
     def handle(line):
         n = parse_dry(line)
         if n is None:
             return
-        print(f"\n  ハンガー {n} が乾きました → 落とします", flush=True)
+        print(f"\n  ハンガー {n} が乾きました → 解除を依頼します", flush=True)
         mc.send(f"DROP:{n}")
     return handle
 

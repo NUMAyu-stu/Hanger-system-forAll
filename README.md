@@ -36,6 +36,7 @@ git clone https://github.com/NUMAyu-stu/Hanger-system-forAll.git
 cd Hanger-system-forAll
 python run.py                ← クロークモード
 python run.py --mode home    ← 家庭モード
+python run.py --mode rack    ← 円盤の点検（status / set / init。ESP32 につないだときに使う）
 ```
 
 最初は仮の画像処理（`tools/fake_vision.py`）、仮の音声認識（`tools/fake_voice.py`）、画面に表示するだけの機械（`MACHINE_MODE = "print"`）になっているので、追加のライブラリなしで Windows でも動きます。
@@ -154,6 +155,7 @@ Hanger-system-forAll/
 | 画像処理が何を受け取り、何を返せばいいか | [PROTOCOL.md](PROTOCOL.md) |
 | 音声認識が何を受け取り、何を返せばいいか | [VOICE_PROTOCOL.md](VOICE_PROTOCOL.md) |
 | ラズパイと ESP32 の命令・知らせ（乾いたら落とす流れも） | [docs/esp32-commands.md](docs/esp32-commands.md) |
+| 円盤の初期化・切断・ESP32 のエラーを、ラズパイがどう扱うか | [docs/pi-esp32-handling.md](docs/pi-esp32-handling.md) |
 | クローク ⇔ 家庭モードを切り替えたい | 起動時に `python run.py --mode home`、または `body/config.py` の `MODE` |
 | 服のサイズ（S / M / L）と幅（cm）の対応を変えたい | `body/config.py` の `HOME_SIZE_CM` |
 | 仮の音声 ⇔ 本物を切り替えたい | `body/config.py` の `VOICE_FILE`（手元だけで変え、コミットしない） |

@@ -4,6 +4,7 @@
 #   python3 run.py                 ← config.MODE のモード（既定はクロークモード）
 #   python3 run.py --mode cloak    ← クロークモード（このファイル）
 #   python3 run.py --mode home     ← 家庭モード（home.py）
+#   python3 run.py --mode rack     ← 円盤の点検（キーボードだけ。status / set / init。rack.py）
 #
 # クロークモードのコマンド:
 #   reg <名前>     カメラの前の人を測って登録し、ハンガーを割り当てる
@@ -11,7 +12,14 @@
 #   face           カメラの前の人を顔で判定してハンガーを呼び出す
 #   del <名前>     登録を消してハンガーを空ける
 #   list           登録状況を表示
+#   status         円盤の準備状態を聞き直す
+#   set <番号>     円盤の今の位置を申告する（目で確かめてから。円盤は動かない）
+#   init           円盤を 1 番へ戻して準備完了にする（目で確かめてから。円盤が回る）
 #   quit           終了
+#
+# 動かす命令（GET / PUT）は、円盤の準備ができているときだけ送る（rack.check_ready）。
+# 送ったあとは ESP32 の返事を待ち、受け付けられたか・断られたかを案内する（rack.report）。
+# 断られても登録は取り消さない（取り消すかどうかはチームで検討中）。そのことを案内する。
 #
 # 起動: リポジトリのフォルダで  python3 run.py
 #
@@ -23,14 +31,14 @@
 
 import argparse
 
-from . import config, machine
+from . import config, machine, rack
 from .home import make_dry_handler, parse_dry, run_home
 from .store import Store
 from .voice_client import Voice
 from .vision_client import Vision, VisionError
 from .weight_report import make_weight_handler
 
-MODES = ("cloak", "home")
+MODES = ("cloak", "home", "rack")
 
 
 def say(vc, text):
@@ -74,6 +82,10 @@ def do_register(vs, st, mc, name, vc=None):
     if st.free_count() == 0:
         say(vc, "空いているハンガーがありません")
         return
+    # 測ってから断られると「登録はされたのに動かない」になるので、先に確かめる
+    ready = rack.check_ready(mc, lambda t: say(vc, t))
+    if not ready:
+        return
 
     say(vc, "カメラの正面に立ってください。測定します")
     s = measure(vs, st, want_shoulder=True, vc=vc)
@@ -87,7 +99,20 @@ def do_register(vs, st, mc, name, vc=None):
     p = st.register(name, s.shoulder_cm, s.face)
     say(vc, f"{p.name} さんを登録しました。ハンガー {p.hanger} 番です")
     print(f"  （肩幅 {p.shoulder_cm} cm）")
-    mc.send(f"PUT:{p.hanger}:{p.shoulder_cm}")
+    # 測っている間に接続が変わったら、送らずに取り消す（確かめたのは前の接続の状態なので）
+    rack.report(rack.send_checked(mc, f"PUT:{p.hanger}:{p.shoulder_cm}", ready), mc, lambda t: say(vc, t),
+                ok_text="",
+                fail_tail=f"登録は残っています。やり直すときは del {p.name} で消してから登録してください",
+                unknown_tail="登録は残っています")
+
+
+def call_hanger(mc, p, vc=None):
+    """GET を送り、受け付けられたら案内する"""
+    ready = rack.check_ready(mc, lambda t: say(vc, t))
+    if not ready:
+        return
+    rack.report(rack.send_checked(mc, f"GET:{p.hanger}", ready), mc, lambda t: say(vc, t),
+                ok_text=f"{p.name} さんのハンガー {p.hanger} 番を呼び出します")
 
 
 def do_get_by_name(st, mc, name, vc=None):
@@ -95,8 +120,7 @@ def do_get_by_name(st, mc, name, vc=None):
     if p is None:
         say(vc, f"{name} さんは登録されていません")
         return
-    say(vc, f"{p.name} さんのハンガー {p.hanger} 番を呼び出します")
-    mc.send(f"GET:{p.hanger}")
+    call_hanger(mc, p, vc)
 
 
 def do_get_by_face(vs, st, mc, vc=None):
@@ -113,8 +137,8 @@ def do_get_by_face(vs, st, mc, vc=None):
         return
     p = st.find(s.match)
     show_score(s)
-    say(vc, f"{p.name} さんと判定しました。ハンガー {p.hanger} 番を呼び出します")
-    mc.send(f"GET:{p.hanger}")
+    say(vc, f"{p.name} さんと判定しました")
+    call_hanger(mc, p, vc)
 
 
 def do_delete(st, name, vc=None):
@@ -150,11 +174,14 @@ def main(argv=None):
     else:
         on_dry = make_cloak_dry_handler()
     on_weight = make_weight_handler(config.SHOW_WEIGHT_REPORT)
+    on_status = rack.make_status_handler()
 
     def on_event(line):
         """ESP32 からの知らせを振り分ける（docs/esp32-commands.md）"""
         if line.startswith("WEIGHT:"):
             on_weight(line)
+        elif line.startswith("STATUS:"):
+            on_status(line)
         else:
             on_dry(line)
     mc.on_event = on_event
@@ -162,6 +189,8 @@ def main(argv=None):
     try:
         if args.mode == "home":
             run_home(config, mc)
+        elif args.mode == "rack":
+            run_rack(mc)
         else:
             run_cloak(mc)
     except KeyboardInterrupt:
@@ -179,7 +208,8 @@ def run_cloak(mc):
         print("  注意:", vs.load_error)
     if vc.load_error:
         print("  注意:", vc.load_error, "（画面の表示だけで動きます）")
-    print("コマンド: reg <名前> / get <名前> / face / del <名前> / list / quit")
+    print("コマンド: reg <名前> / get <名前> / face / del <名前> / list / status / set <番号> / init / quit")
+    print(f"  [円盤] {rack.describe(mc.rack_status)}")
 
     while True:
         try:
@@ -189,6 +219,8 @@ def run_cloak(mc):
         cmd, _, arg = line.partition(" ")
         arg = arg.strip()
 
+        if run_rack_command(mc, cmd, arg):
+            continue
         if cmd in ("reg", "get", "del") and arg == "":
             print(f"  使い方: {cmd} <名前>")
         elif cmd == "reg":
@@ -204,5 +236,35 @@ def run_cloak(mc):
         elif cmd == "quit":
             break
         elif cmd != "":
-            print("  reg / get / face / del / list / quit のどれかを入力してください")
+            print("  reg / get / face / del / list / status / set / init / quit のどれかを入力してください")
+
+
+def run_rack_command(mc, cmd, arg):
+    """円盤の点検のコマンドなら実行して True"""
+    if cmd == "status":
+        rack.do_status(mc)
+    elif cmd == "set":
+        rack.do_set(mc, arg, config.HANGER_COUNT)
+    elif cmd == "init":
+        rack.do_init(mc)
+    else:
+        return False
+    return True
+
+
+def run_rack(mc):
+    """円盤の点検モード（キーボードだけ）。家庭モードの前に初期化するときなどに使う"""
+    print(f"円盤の点検 / 機械: {config.MACHINE_MODE}")
+    print("コマンド: status / set <番号> / init / quit")
+    print(f"  [円盤] {rack.describe(mc.rack_status)}")
+    while True:
+        try:
+            line = input("> ").strip()
+        except EOFError:
+            break
+        cmd, _, arg = line.partition(" ")
+        if cmd == "quit":
+            break
+        if not run_rack_command(mc, cmd, arg.strip()) and cmd != "":
+            print("  status / set <番号> / init / quit のどれかを入力してください")
 
