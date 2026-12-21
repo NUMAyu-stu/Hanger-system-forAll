@@ -668,7 +668,7 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
             patch.object(
                 voice,
                 "_speak",
-                side_effect=lambda _t, _d: order.append(("speak",)),
+                side_effect=lambda _t: order.append(("speak",)),
             ),
             patch.object(
                 voice,
@@ -737,7 +737,7 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
         speak_calls = []
         clock = {"now": 100.0}
 
-        def fake_speak(text, _deadline):
+        def fake_speak(text):
             speak_calls.append(text)
 
         def fake_rec(_deadline, phrases=None):
@@ -838,7 +838,7 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
             speak_calls = []
             clock = {"now": 100.0}
 
-            def fake_speak(text, _deadline):
+            def fake_speak(text):
                 speak_calls.append(text)
 
             def fake_rec(_deadline, phrases=None):
@@ -868,6 +868,46 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
         self.assertEqual(run_with_elapsed(10.65), ["選んでください"])
         # 8.65s elapsed leaves 6.0s (>= 5.0s) -> run retry prompt
         self.assertEqual(run_with_elapsed(8.65), ["選んでください", voice._RETRY_PROMPT])
+
+    def test_prompt_and_retry_playback_do_not_consume_answer_deadline(self):
+        # Pi実測（2026-12-21）: 問いかけTTS約6〜8秒＋棄却後の再案内TTS約3秒が
+        # 読み上げ込み15秒を圧迫し、2回目STTに1.86秒しか残らず時間切れになった。
+        # 読み上げは答える時間（既定25秒）に数えないことを固定する。
+        clock = {"now": 100.0}
+        deadlines = []
+        attempts = {"count": 0}
+
+        def fake_speak(text):
+            # 問いかけ7秒、再案内3秒の読み上げを再現する
+            clock["now"] += 7.0 if text != voice._RETRY_PROMPT else 3.0
+
+        def fake_rec(deadline, phrases=None, free_text=False):
+            deadlines.append(deadline)
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                clock["now"] += 4.0  # 1回目STT（棄却相当）
+                return "", False
+            return "はい", False
+
+        env = {
+            "AZURE_SPEECH_KEY": "k",
+            "AZURE_SPEECH_REGION": "japaneast",
+            "VOICE_READY_BEEP": "0",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(voice, "_get_worker"),
+            patch.object(voice, "_speak", side_effect=fake_speak),
+            patch.object(voice, "_recognize_mic", side_effect=fake_rec),
+            patch.object(voice.time, "monotonic", side_effect=lambda: clock["now"]),
+        ):
+            res = voice.listen("選んでください", ["はい", "いいえ"])
+
+        self.assertTrue(res["ok"])
+        # 期限は問いかけ完了（107.0）から既定25秒-予備0.35秒
+        self.assertAlmostEqual(deadlines[0], 107.0 + 25.0 - 0.35)
+        # 再案内の3秒ぶん期限が後ろへずれる（答える時間は減らない）
+        self.assertAlmostEqual(deadlines[1], deadlines[0] + 3.0)
 
     def test_stt_recognition_started_progress_waits_for_session_started_event(self):
         events = []
