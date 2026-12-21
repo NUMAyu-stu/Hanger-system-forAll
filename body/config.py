@@ -79,6 +79,13 @@ SHOULDER_MAX_CM = 80.0
 VOICE_FILE = HERE.parent / "tools" / "fake_voice.py"
 
 HOME_HANGER = 1          # 家庭モードで使う伸縮ハンガーの番号
+# 家庭モードで幅を決める方法（Issue #13。どれを本番で使うかは実機で比べてから決める。body/home_width.py）
+#   "size": 声で S / M / L　"cm": 声で数（42 センチ）　"person": 登録した人の肩幅　"camera": その場でカメラで測る
+HOME_WIDTH_METHODS = ("size", "cm", "person", "camera")
+HOME_WIDTH_METHOD = None    # None: 毎回声で選ぶ。"size" などにすると、その方法だけを使う
+# 家庭モードで受け付ける幅の範囲（cm）。仮の値（肩幅の範囲と同じ）。
+# 1 番の機構で動かせる範囲は Issue #35 で決める（PR #27 の ESP32 は 40〜55cm を受け付ける案）
+HOME_WIDTH_RANGE_CM = (SHOULDER_MIN_CM, SHOULDER_MAX_CM)
 # 服のサイズ → 伸縮ハンガーの幅（cm）。値は仮。実物で確かめて直す
 HOME_SIZE_CM = {
     "S": 38.0,

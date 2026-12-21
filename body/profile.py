@@ -67,12 +67,22 @@ def check(mode):
             # 本番で空のデータから始めると、登録済みの人のハンガーを別の人に割り当ててしまうので止める
             problems.append(f"前の保存先 {legacy_data_file()} に登録データがあるのに、live の保存先にありません。"
                             "引き継いでから起動してください（docs/profiles.md の「前の保存先からの引き継ぎ」）")
+        if mode == "home" and home_uses_camera() and Path(config.VISION_FILE).name == "fake_vision.py":
+            problems.append("live の家庭モードで幅をカメラで決められる設定なのに、仮の画像処理（tools/fake_vision.py）です。"
+                            "VISION_FILE を本物にするか、HOME_WIDTH_METHOD をカメラ以外に決めてください")
         if mode == "cloak":
             if Path(config.VISION_FILE).name == "fake_vision.py":
                 problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
             problems.append("クロークモードはまだキーボードでコマンドを入力するので、live では使えません"
                             "（音声で操作できるようになる #38 まで）")
     return problems
+
+
+def home_uses_camera():
+    """家庭モードで、幅をカメラで決めることがあるか（HOME_WIDTH_METHOD が camera、または None で camera を選べる）"""
+    method = getattr(config, "HOME_WIDTH_METHOD", None)
+    methods = getattr(config, "HOME_WIDTH_METHODS", ())
+    return method == "camera" or (method is None and "camera" in methods)
 
 
 def legacy_data_file():

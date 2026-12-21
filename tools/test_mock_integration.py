@@ -203,7 +203,8 @@ class MockIntegrationTests(unittest.TestCase):
         mc = _RecordingPrintMachine()
         mc.on_event = body_home.make_dry_handler(mc)
 
-        spoken_texts = iter(["掛ける", "エムサイズ", "動かしてください", "乾いた", "終わり"])
+        # 「サイズ」は幅の決め方の質問への答え（Issue #13 で、幅の決め方を 4 つから選ぶようになった）
+        spoken_texts = iter(["掛ける", "サイズ", "エムサイズ", "動かしてください", "乾いた", "終わり"])
         vc = body_home.Voice(ROOT / "voice" / "voice.py")
         self.assertIsNone(vc.load_error)
         voice_globals = vc.listen_fn.__globals__
