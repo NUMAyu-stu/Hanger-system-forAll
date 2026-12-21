@@ -290,5 +290,95 @@ class Names(unittest.TestCase):
                 self.assertEqual(normalize_name(text), want)
 
 
+class Stop(Exception):
+    """試験で受付のくり返しを止める"""
+
+
+SILENT_VOICE = """
+LISTENS = []        # listen が呼ばれた回数（音声認識を呼んだ回数）
+SPOKEN = []         # 読み上げた文
+ANSWERS = []        # 台本。尽きたら無音
+
+def listen(prompt, choices):
+    LISTENS.append(prompt)
+    if ANSWERS:
+        answer = ANSWERS.pop(0)
+        if answer is not None:
+            return {"ok": True, "choice": answer}
+    return {"ok": False, "message": "タイムアウト（無音）"}
+
+def speak(text):
+    SPOKEN.append(text)
+"""
+
+
+class IdleReception(Base):
+    """本番の受付で誰も話さないとき、音声認識を呼び続けない（諸野さんの指摘。#34 / #38）
+
+    本物の voice_client.Voice に、無音を返す偽の音声ファイルをつないで、listen の回数と間隔を確かめる。
+    """
+
+    def setUp(self):
+        super().setUp()
+        voice_file = Path(self._tmp.name) / "silent_voice.py"
+        voice_file.write_text(SILENT_VOICE, encoding="utf-8")
+        from body.voice_client import Voice
+        self.vc = Voice(voice_file)
+        self.assertIsNone(self.vc.load_error)
+        self.g = self.vc.listen_fn.__globals__
+        self.cfg = SimpleNamespace(**{k: getattr(config, k) for k in dir(config) if k.isupper()})
+        self._live = patch.object(config, "PROFILE", "live")
+        self._live.start()
+
+    def tearDown(self):
+        self._live.stop()
+        super().tearDown()
+
+    def run_until(self, sleeps_before_stop):
+        sleeps = []
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            if len(sleeps) >= sleeps_before_stop:
+                raise Stop
+
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Stop):
+            cloak_voice.run(self.cfg, self.st, StubVision([]), self.vc, RecordingMachine(),
+                            allow_quit=False, sleep=fake_sleep)
+        return sleeps
+
+    def test_silence_backs_off_and_listens_once_per_round(self):
+        sleeps = self.run_until(7)
+        # 無音 1・2 回目は 1 秒。3 回目から 10 秒、20 秒、上限 30 秒（config の CLOAK_IDLE_*）
+        self.assertEqual(sleeps, [1.0, 1.0, 10.0, 20.0, 30.0, 30.0, 30.0])
+        # 1 回の受付で音声認識は 1 回だけ（聞き直さない）
+        self.assertEqual(len(self.g["LISTENS"]), 7)
+        self.assertNotIn("もう一度言ってください", self.g["SPOKEN"])
+        self.assertNotIn("聞き取れませんでした", self.g["SPOKEN"])
+
+    def test_answer_resets_interval(self):
+        self.g["ANSWERS"].extend([None, None, None, "キャンセル", None])
+        sleeps = self.run_until(4)
+        self.assertEqual(sleeps, [1.0, 1.0, 10.0, 1.0])
+        self.assertEqual(len(self.g["LISTENS"]), 5)
+        self.assertIn("キャンセルしました", self.g["SPOKEN"])
+
+    def test_settings_are_used(self):
+        self.cfg.CLOAK_IDLE_RETRY_SEC = 2.0
+        self.cfg.CLOAK_IDLE_AFTER = 2
+        self.cfg.CLOAK_IDLE_WAIT_SEC = 5.0
+        self.cfg.CLOAK_IDLE_WAIT_MAX_SEC = 12.0
+        self.assertEqual([cloak_voice.idle_wait(self.cfg, n) for n in range(1, 6)], [2.0, 5.0, 10.0, 12.0, 12.0])
+
+    def test_dev_still_uses_keyboard_when_voice_fails(self):
+        # 開発（dev）では、今までどおり音声がだめならキーボードで聞く（allow_quit も真）
+        self._live.stop()
+        self._live = patch.object(config, "PROFILE", "dev")
+        self._live.start()
+        with patch("builtins.input", lambda _p="": "終わり"), contextlib.redirect_stdout(io.StringIO()):
+            cloak_voice.run(self.cfg, self.st, StubVision([]), self.vc, RecordingMachine(), allow_quit=True)
+        self.assertEqual(len(self.g["LISTENS"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

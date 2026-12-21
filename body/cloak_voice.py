@@ -40,26 +40,45 @@ _NAME_PREFIXES = ("私の名前は", "わたしの名前は", "名前は", "私�
 _NAME_SUFFIXES = ("と申します", "といいます", "と言います", "です", "でーす", "さん")
 
 
-def run(cfg, st, vs, vc, mc, allow_quit):
-    """声の受付をくり返す。allow_quit が偽（本番）なら、終わらずに受付を続ける"""
+def run(cfg, st, vs, vc, mc, allow_quit, sleep=time.sleep):
+    """声の受付をくり返す。allow_quit が偽（本番）なら、終わらずに受付を続ける
+
+    本番で誰も話さない（無音・タイムアウト）ときは、間隔をあけてまた聞く。無音が続くほど間隔を延ばす
+    （idle_wait。誰もいない間に音声認識を呼び続けないため）。sleep は試験で差し替える
+    """
     vc.say("クロークです")
+    ask = getattr(vc, "ask_waiting", vc.ask)   # 待ち受けは 1 回だけ聞く（本番でも聞き直さない）
+    silences = 0
     while True:
         choices = [DEPOSIT, GIVE_BACK, CANCEL] + ([QUIT] if allow_quit else [])
-        answer = vc.ask("ご用件をどうぞ。「預けたい」か「返して」と言ってください", choices)
+        answer = ask("ご用件をどうぞ。「預けたい」か「返して」と言ってください", choices)
         if answer == QUIT:
             vc.say("終わります")
             return
         if answer is None:
             if allow_quit:
                 return              # 開発で入力が終わった（Ctrl+Z / Ctrl+D）
-            time.sleep(1.0)         # 本番: 聞き取れなかっただけ。また受付に戻る
+            silences += 1           # 本番: 誰も話さなかった。間隔をあけて、また受付に戻る
+            wait = idle_wait(cfg, silences)
+            if silences == cfg.CLOAK_IDLE_AFTER:
+                print(f"  （無音が {silences} 回続いたので、聞く間隔を延ばします）")
+            sleep(wait)
             continue
+        silences = 0
         if answer == CANCEL:
             vc.say("キャンセルしました")
         elif answer == DEPOSIT:
             deposit(cfg, st, vs, vc, mc)
         elif answer == GIVE_BACK:
             give_back(cfg, st, vs, vc, mc)
+
+
+def idle_wait(cfg, silences):
+    """無音が silences 回続いたあと、次に聞くまでの秒数（config の CLOAK_IDLE_*）"""
+    after = max(1, int(cfg.CLOAK_IDLE_AFTER))
+    if silences < after:
+        return float(cfg.CLOAK_IDLE_RETRY_SEC)
+    return float(min(cfg.CLOAK_IDLE_WAIT_SEC * 2 ** (silences - after), cfg.CLOAK_IDLE_WAIT_MAX_SEC))
 
 
 # ---- 預ける ----
