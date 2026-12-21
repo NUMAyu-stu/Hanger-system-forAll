@@ -70,6 +70,23 @@ _YUNET_MODEL = _MODELS / "face_detection_yunet_2023mar.onnx"
 _SFACE_MODEL = _MODELS / "face_recognition_sface_2021dec.onnx"
 
 
+def _models_dir() -> Path:
+    raw = os.environ.get("VISION_MODELS_DIR", "").strip()
+    return Path(raw).expanduser() if raw else _MODELS
+
+
+def _model_path(default_path: Path) -> Path:
+    raw = os.environ.get("VISION_MODELS_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser() / default_path.name
+    return default_path
+
+
+def _calibration_path() -> Path:
+    raw = os.environ.get("VISION_CALIBRATION_FILE", "").strip()
+    return Path(raw).expanduser() if raw else _CALIBRATION
+
+
 def _tape_mode() -> str:
     """Default to automatic full-frame detection, even with old ROI env present."""
     mode = os.environ.get("VISION_TAPE_MODE", "auto").lower().strip()
@@ -195,10 +212,11 @@ def _yellow_tape(image: Any) -> tuple[float | None, Any, str]:
 
 
 def _load_calibration() -> dict[str, Any]:
-    if not _CALIBRATION.exists():
+    cal_path = _calibration_path()
+    if not cal_path.exists():
         raise ValueError("未校正です。先に python vision/vision.py calibrate <実測肩幅cm> を実行")
     try:
-        item = json.loads(_CALIBRATION.read_text(encoding="utf-8"))
+        item = json.loads(cal_path.read_text(encoding="utf-8"))
         factor = float(item["factor"])
         base_px = float(item["tape_px_median"])
         if item.get("version") != 2:
@@ -558,12 +576,14 @@ class _Runtime:
         self.last_tape_center = None
         self.last_face_box = None
         try:
-            if not _YUNET_MODEL.is_file():
-                raise FileNotFoundError(f"モデル未配置: {_YUNET_MODEL.name}")
-            if not _SFACE_MODEL.is_file():
-                raise FileNotFoundError(f"モデル未配置: {_SFACE_MODEL.name}")
-            self.face_det = cv2.FaceDetectorYN.create(str(_YUNET_MODEL), "", (320, 320), 0.85)
-            self.face_rec = cv2.FaceRecognizerSF.create(str(_SFACE_MODEL), "")
+            yunet_model = _model_path(_YUNET_MODEL)
+            sface_model = _model_path(_SFACE_MODEL)
+            if not yunet_model.is_file():
+                raise FileNotFoundError(f"モデル未配置: {yunet_model.name}")
+            if not sface_model.is_file():
+                raise FileNotFoundError(f"モデル未配置: {sface_model.name}")
+            self.face_det = cv2.FaceDetectorYN.create(str(yunet_model), "", (320, 320), 0.85)
+            self.face_rec = cv2.FaceRecognizerSF.create(str(sface_model), "")
             if want_shoulder:
                 self.ensure_pose()
             self.camera = _Camera()
@@ -573,12 +593,13 @@ class _Runtime:
 
     def ensure_pose(self) -> None:
         if self.pose is None:
-            if not _POSE_MODEL.is_file():
+            pose_model = _model_path(_POSE_MODEL)
+            if not pose_model.is_file():
                 raise FileNotFoundError(
-                    f"モデル未配置: {_POSE_MODEL.name}; docs/setup-raspi.md に従い配置し python tools/verify_models.py で確認してください"
+                    f"モデル未配置: {pose_model.name}; docs/setup-raspi.md に従い配置し python tools/verify_models.py で確認してください"
                 )
             from ultralytics import YOLO
-            self.pose = YOLO(str(_POSE_MODEL), task="pose")
+            self.pose = YOLO(str(pose_model), task="pose")
 
     def close(self) -> None:
         if self.camera is not None:
@@ -757,7 +778,9 @@ def _calibrate(actual_cm: float) -> dict[str, Any]:
         "tape_roi": list(_tape_roi()) if _tape_roi() else None,
         "samples": len(raw), "note": "同一人物の校正は精度の実証ではありません。別の人物で検証してください。",
     }
-    _CALIBRATION.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
+    cal_path = _calibration_path()
+    cal_path.parent.mkdir(parents=True, exist_ok=True)
+    cal_path.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True, "calibration": content}
 
 

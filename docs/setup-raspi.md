@@ -131,7 +131,7 @@ python3 vision/vision.py calibrate <実測した肩幅cm>
 python3 vision/vision.py once
 ```
 
-`calibrate`は実カメラ画像から校正し、`vision/calibration.json`を生成します。カメラ種類・番号・解像度等の条件が変わると既存校正を使えない場合があります。校正ファイルは端末ごとの実測値なのでGitへ追加しません。`once`は肩幅測定を行うため、先に校正が必要です。
+`calibrate`は実カメラ画像から校正し、`vision/calibration.json`を生成します。カメラ種類・番号・解像度等の条件が変わると既存校正を使えない場合があります。校正ファイルは端末ごとの実測値なのでGitへ追加しません。`once`は肩幅測定を行うため、先に校正が必要です。環境別にリポジトリ外へ分離したい場合は `VISION_CALIBRATION_FILE`（校正JSONパス）および `VISION_MODELS_DIR`（モデルディレクトリ）で外部パスを指定できます（未指定時は従来の `vision/calibration.json`・`vision/models/` を参照）。
 
 契約確認ツールは実カメラを使います。
 
