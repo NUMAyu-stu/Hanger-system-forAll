@@ -31,7 +31,7 @@
 
 import argparse
 
-from . import config, machine, profile, rack
+from . import cloak_voice, config, machine, profile, rack
 from .home import make_dry_handler, parse_dry, run_home
 from .store import Store, StoreError, StoreSaveError
 from .voice_client import Voice
@@ -182,13 +182,17 @@ def main(argv=None):
                         help="cloak: クロークモード / home: 家庭モード（既定は body/config.py の MODE）")
     parser.add_argument("--env", choices=config.PROFILES,
                         help="dev: 開発 / test: 試験 / live: 本番（既定は環境変数 HANGER_ENV。なければ dev）")
+    parser.add_argument("--voice", action="store_true",
+                        help="クロークモードを、その場だけ声で操作する（既定は body/config.py の CLOAK_INPUT。cloak_voice.py）")
     args = parser.parse_args(argv)
 
     # ESP32 にも登録データにも触る前に、環境と設定の組み合わせを確かめる（Issue #31）
     if args.env:
         profile.apply(args.env)
     print(profile.describe())
-    problems = profile.check(args.mode)
+    # クロークモードの操作のしかた。config.CLOAK_INPUT を、--voice のときだけその場で上書きする
+    cloak_input = "voice" if args.voice else config.CLOAK_INPUT
+    problems = profile.check(args.mode, cloak_input)
     if problems:
         print("この設定では起動できません:")
         for p in problems:
@@ -223,7 +227,8 @@ def main(argv=None):
         elif args.mode == "rack":
             run_rack(mc)
         else:
-            code = run_cloak(mc) or 0
+            # live で "keyboard" のときは、上の profile.check で止めている（Issue #38）
+            code = run_cloak(mc, voice=cloak_input == "voice") or 0
     except KeyboardInterrupt:
         pass
     finally:
@@ -231,8 +236,11 @@ def main(argv=None):
     return code
 
 
-def run_cloak(mc):
-    """クロークモード。登録データを安全に使えないときは起動せずに 1 を返す"""
+def run_cloak(mc, voice=False):
+    """クロークモード。登録データを安全に使えないときは起動せずに 1 を返す
+
+    voice が真なら声で操作する（cloak_voice.py）。偽ならキーボードのコマンド（開発用）
+    """
     try:
         st = Store(config.DATA_FILE, config.HANGER_COUNT)
     except StoreError as e:
@@ -250,6 +258,10 @@ def run_cloak(mc):
         print("  注意:", vs.load_error)
     if vc.load_error:
         print("  注意:", vc.load_error, "（画面の表示だけで動きます）")
+    if voice:
+        print(f"  声で操作します / [円盤] {rack.describe(mc.rack_status)}")
+        cloak_voice.run(config, st, vs, vc, mc, allow_quit=config.PROFILE != "live")
+        return None
     print("コマンド: reg <名前> / get <名前> / face / del <名前> / list / status / set <番号> / init / quit")
     print(f"  [円盤] {rack.describe(mc.rack_status)}")
 

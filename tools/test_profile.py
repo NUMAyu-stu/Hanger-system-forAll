@@ -44,7 +44,7 @@ class ProfileTestBase(unittest.TestCase):
         self._legacy = patch.object(profile, "legacy_data_file", lambda: self.legacy)
         self._legacy.start()
         self._saved = {k: getattr(config, k) for k in
-                       ("PROFILE", "DATA_FILE", "MACHINE_MODE", "VISION_FILE", "VOICE_FILE",
+                       ("PROFILE", "DATA_FILE", "MACHINE_MODE", "VISION_FILE", "VOICE_FILE", "CLOAK_INPUT",
                         "HOME_WIDTH_METHOD", "HOME_WIDTH_METHODS")}
 
     def tearDown(self):
@@ -110,12 +110,63 @@ class Condition3StartupCheck(ProfileTestBase):
         opened.assert_not_called()
         store.assert_not_called()
 
-    def test_live_cloak_is_refused_until_voice_operation(self):
+    def test_live_cloak_with_real_parts_is_allowed(self):
+        # クロークモードは live では声で操作する（#38）。本物の部品がそろい、CLOAK_INPUT が voice なら起動してよい
         self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
-                 VISION_FILE=ROOT / "vision" / "vision.py")
-        problems = profile.check("cloak")
-        self.assertEqual(len(problems), 1)
-        self.assertIn("#38", problems[0])
+                 VISION_FILE=ROOT / "vision" / "vision.py", CLOAK_INPUT="voice")
+        self.assertEqual(profile.check("cloak"), [])
+
+    def test_live_cloak_with_keyboard_is_refused(self):
+        # おかしな組み合わせは止める（#42 の決まり）。黙って声に切り替えない
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py", CLOAK_INPUT="keyboard")
+        self.assertTrue(any("CLOAK_INPUT" in p for p in profile.check("cloak")))
+        code, out, opened, store = self.run_main(["--mode", "cloak"])
+        self.assertEqual(code, 2)
+        opened.assert_not_called()
+        store.assert_not_called()
+        # 家庭モードと点検モードには関係しない
+        self.assertEqual(profile.check("home"), [])
+        self.assertEqual(profile.check("rack"), [])
+
+    def test_live_keyboard_setting_with_voice_flag_is_allowed(self):
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py", CLOAK_INPUT="keyboard")
+        self.assertEqual(profile.check("cloak", "voice"), [])
+        self.assertEqual(self.cloak_calls(["--mode", "cloak", "--voice"]), [True])
+
+    def test_unknown_cloak_input_is_refused(self):
+        for env in config.PROFILES:
+            with self.subTest(env=env):
+                self.use(env, CLOAK_INPUT="mouse")
+                self.assertTrue(any("CLOAK_INPUT" in p for p in profile.check("cloak")))
+
+    def test_cloak_input_setting_and_voice_flag(self):
+        # 既定は keyboard（今の dev の動き）。config で voice にでき、--voice はその場だけ voice にする
+        self.use("dev")
+        self.assertEqual(config.CLOAK_INPUT, "keyboard")
+        self.assertEqual(self.cloak_calls(["--mode", "cloak"]), [False])
+        self.assertEqual(self.cloak_calls(["--mode", "cloak", "--voice"]), [True])
+        self.use("dev", CLOAK_INPUT="voice")
+        self.assertEqual(self.cloak_calls(["--mode", "cloak"]), [True])
+
+    def cloak_calls(self, argv):
+        from body import main as main_module
+        calls = []
+        with patch.object(main_module.machine, "open_machine"), \
+                patch.object(main_module, "run_cloak", lambda mc, voice=False: calls.append(voice)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            main_module.main(argv)
+        return calls
+
+    def test_live_cloak_with_fake_vision_is_refused(self):
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py")
+        self.assertTrue(any("仮の画像処理" in p for p in profile.check("cloak")))
+
+    def test_live_cloak_uses_voice_not_keyboard(self):
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py", CLOAK_INPUT="voice")
+        self.assertEqual(self.cloak_calls(["--mode", "cloak"]), [True])
 
     def test_live_home_with_real_parts_is_allowed(self):
         self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",

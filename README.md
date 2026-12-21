@@ -4,7 +4,7 @@
 
 | モード | 何をする | 入力 |
 |---|---|---|
-| **クロークモード**（既定） | カメラの前に立つと肩幅と顔を測ってハンガーを割り当てる。あとから名前か顔で、その人のハンガーを機械が取り出す | キーボード・カメラ |
+| **クロークモード**（既定） | カメラの前に立つと肩幅と顔を測ってハンガーを割り当てる。あとから名前か顔で、その人のハンガーを機械が取り出す | キーボードか声（`CLOAK_INPUT`）・カメラ |
 | **家庭モード** | 幅を声で決めると（S / M / L、数、登録した人の肩幅、カメラで測る）、伸縮ハンガーの幅が合う。そこに服を掛け、乾いたらハンガーが服を落とす | 音声（だめならキーボード） |
 
 服が乾いたかどうかは、ハンガーの重量を HX711 で計測し、その変化から判定します。
@@ -42,6 +42,7 @@ python run.py --mode rack    ← 円盤の点検（status / set / init。ESP32 �
 最初は仮の画像処理（`tools/fake_vision.py`）、仮の音声認識（`tools/fake_voice.py`）、画面に表示するだけの機械（`MACHINE_MODE = "print"`）になっているので、追加のライブラリなしで Windows でも動きます。
 
 - **クロークモード:** `reg 田中` と打つと「カメラの前にいる人の名前」を聞いてくるので、名前を入れて試します。ほかに `get` / `face` / `del` / `list` / `quit` が使えます
+- **クロークモードを声で（本番と同じ操作）:** `body/config.py` の `CLOAK_INPUT` を `"voice"` にするか、その場だけなら `python run.py --voice`。声の代わりにキーボードで言葉を入れます。`預けたい` → 名前 → `はい` →（1 番なら `動かして`）で登録、`返して` → `名前` か `顔` → `はい`（受け取った）で返却。本番（`--env live`）では声の操作でないと起動しません（`body/cloak_voice.py`、[docs/profiles.md](docs/profiles.md)）
 - **家庭モード:** 声の代わりにキーボードで言葉を入れます。`掛ける` → `サイズ` → `M` → `動かして` で幅を合わせる命令が出て（幅の決め方は `サイズ` / `センチ` / `登録した人` / `カメラ` から選ぶ）（このあと服を掛ける想定）、`乾いた` と入れると ESP32 から乾燥の知らせが来たことになり、落とす命令が出ます。`終わり` で終了します
 
 ---
@@ -58,7 +59,11 @@ Hanger-system-forAll/
 ├─ run.py                 ← 起動用（python3 run.py / python3 run.py --mode home）
 │
 ├─ body/                  ← 本体（ラズパイ）
-│   ├─ main.py            起動とモード選び、クロークモードのコマンド（reg / get / face / del / list / quit）
+│   ├─ main.py            起動とモード選び、クロークモードのコマンド（reg / get / face / del / list / quit。開発用）
+│   ├─ cloak_voice.py     クロークモードを声で操作する（預けたい / 返して。本番はこちら）
+│   ├─ home_width.py      家庭モードの幅の決め方（S/M/L・数・登録した人・カメラ）
+│   ├─ profile.py         環境（dev / test / live）と起動時の検査
+│   ├─ rack.py            円盤の準備確認・初期化、ESP32 の返事の案内
 │   ├─ home.py            家庭モードの流れ（サイズを聞く → 確認 → 幅を合わせる → 乾いたら落とす）
 │   ├─ config.py          設定（モード・ハンガー数・保存先・画像処理／音声のファイル・サイズと幅・機械のつなぎ方）
 │   ├─ store.py           登録・検索・保存（顔のデータは中身を見ずに預かるだけ。読み込み時の検査・1 つ前の保存・復旧）
@@ -157,6 +162,7 @@ Hanger-system-forAll/
 | ラズパイと ESP32 の命令・知らせ（乾いたら落とす流れも） | [docs/esp32-commands.md](docs/esp32-commands.md) |
 | 円盤の初期化・切断・ESP32 のエラーを、ラズパイがどう扱うか | [docs/pi-esp32-handling.md](docs/pi-esp32-handling.md) |
 | クローク ⇔ 家庭モードを切り替えたい | 起動時に `python run.py --mode home`、または `body/config.py` の `MODE` |
+| クロークモードを声 ⇔ キーボードで操作したい | `body/config.py` の `CLOAK_INPUT`（`"voice"` / `"keyboard"`）。その場だけ声にするなら `python run.py --voice` |
 | 服のサイズ（S / M / L）と幅（cm）の対応を変えたい | `body/config.py` の `HOME_SIZE_CM` |
 | 家庭モードの幅の決め方を 1 つに決めたい・受け付ける幅の範囲を変えたい | `body/config.py` の `HOME_WIDTH_METHOD` / `HOME_WIDTH_RANGE_CM`（`body/home_width.py`） |
 | 仮の音声 ⇔ 本物を切り替えたい | `body/config.py` の `VOICE_FILE`（手元だけで変え、コミットしない） |

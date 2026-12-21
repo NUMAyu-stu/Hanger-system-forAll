@@ -3,8 +3,7 @@
 #
 # 起動の最初（ESP32 にも登録データにも触る前）に check() を呼び、問題があれば起動を止める。
 #   live（本番）: 本物の画像処理・音声・ESP32 が必須。仮のものや「表示だけの機械」では起動しない
-#                 登録データはリポジトリの外。キーボードでのコマンド入力が要るクロークモードは、
-#                 音声で操作できるようになる（#38）まで起動しない
+#                 登録データはリポジトリの外。クロークモードは声で操作する（cloak_voice.py。#38）
 #   test（試験）: 機械を動かさない（MACHINE_MODE は print のみ）。本番の登録データを指していたら止める
 #   dev （開発）: 本番の登録データを指していたら止める
 #
@@ -40,8 +39,11 @@ def inside(child, parent):
         return False
 
 
-def check(mode):
-    """今の設定で、mode（cloak / home / rack）を起動してよいか。問題の一覧（空なら起動してよい）"""
+def check(mode, cloak_input=None):
+    """今の設定で、mode（cloak / home / rack）を起動してよいか。問題の一覧（空なら起動してよい）
+
+    cloak_input はクロークモードの操作のしかた（起動時の --voice で上書きした値）。None なら config.CLOAK_INPUT
+    """
     p = config.PROFILE
     if p not in config.PROFILES:
         return [f"環境 {p!r} は使えません（{' / '.join(config.PROFILES)} のどれか。HANGER_ENV か --env で選ぶ）"]
@@ -53,6 +55,9 @@ def check(mode):
         problems.append(f"{p} なのに、本番（live）の登録データのフォルダ {live_dir} を指しています")
     if p == "test" and config.MACHINE_MODE != "print":
         problems.append("test では機械を動かしません。MACHINE_MODE は \"print\" にしてください")
+    cloak_input = cloak_input or config.CLOAK_INPUT
+    if mode == "cloak" and cloak_input not in config.CLOAK_INPUTS:
+        problems.append(f"CLOAK_INPUT {cloak_input!r} は使えません（{' / '.join(config.CLOAK_INPUTS)} のどれか）")
 
     if p == "live":
         if inside(data_dir, config.REPO):
@@ -70,11 +75,11 @@ def check(mode):
         if mode == "home" and home_uses_camera() and Path(config.VISION_FILE).name == "fake_vision.py":
             problems.append("live の家庭モードで幅をカメラで決められる設定なのに、仮の画像処理（tools/fake_vision.py）です。"
                             "VISION_FILE を本物にするか、HOME_WIDTH_METHOD をカメラ以外に決めてください")
-        if mode == "cloak":
-            if Path(config.VISION_FILE).name == "fake_vision.py":
-                problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
-            problems.append("クロークモードはまだキーボードでコマンドを入力するので、live では使えません"
-                            "（音声で操作できるようになる #38 まで）")
+        if mode == "cloak" and cloak_input == "keyboard":
+            problems.append("live ではクロークモードを声で操作します（キーボードのコマンドは使いません）。"
+                            "CLOAK_INPUT を \"voice\" にするか、--voice を付けてください")
+        if mode == "cloak" and Path(config.VISION_FILE).name == "fake_vision.py":
+            problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
     return problems
 
 

@@ -53,6 +53,25 @@ def data_dir_for(profile):
 # 起動時の引数でも選べる:  python run.py --mode home
 MODE = "cloak"
 
+# ---- クロークモードの操作のしかた ----
+# "keyboard": キーボードのコマンド（reg / get / face / del など。開発用）
+# "voice"   : 声で操作する（預けたい / 返して。body/cloak_voice.py。本番はこちら）
+# 起動時の --voice で、その場だけ "voice" にできる（MODE に対する --mode と同じ）。
+# live（本番）では "voice" でないと起動しない（キーボードのコマンドは本番で使わないため。docs/profiles.md）
+CLOAK_INPUTS = ("keyboard", "voice")
+CLOAK_INPUT = "keyboard"
+
+# 声の受付（「ご用件をどうぞ」）で、誰も話さない（無音・タイムアウト）ときの聞く間隔（本番 live のとき）
+# 誰もいない間も音声認識（Azure）を呼び続けないように、無音が続いたら間隔を延ばす（料金と誤認識を減らす）
+#   無音 1〜(CLOAK_IDLE_AFTER - 1) 回目: CLOAK_IDLE_RETRY_SEC 秒あけて、また聞く
+#   無音 CLOAK_IDLE_AFTER 回目から     : CLOAK_IDLE_WAIT_SEC 秒。続くたびに 2 倍、上限 CLOAK_IDLE_WAIT_MAX_SEC 秒
+#   だれかが何か答えたら、最初の間隔に戻る
+# 受付の待ち受けでは聞き直し（「もう一度言ってください」）をせず、1 回の受付で音声認識は 1 回だけ
+CLOAK_IDLE_RETRY_SEC = 1.0
+CLOAK_IDLE_AFTER = 3
+CLOAK_IDLE_WAIT_SEC = 10.0
+CLOAK_IDLE_WAIT_MAX_SEC = 30.0
+
 
 # ---- ハンガーと保存先 ----
 HANGER_COUNT = 4                       # esp32/hanger_esp32/bt_command.h の HANGER_COUNT と同じにする

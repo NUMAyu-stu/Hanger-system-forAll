@@ -6,6 +6,7 @@
 #   vc.ask(問いかけ, 選択肢)   選択肢のどれかを聞く         … 音声の listen を使う
 #   vc.ask_text(問いかけ)      名前など、自由な言葉を聞く   … 音声の listen_text を使う
 #   vc.say(文)                 案内を伝える                 … 音声の speak を使う
+#   vc.ask_waiting(問いかけ, 選択肢)  受付の待ち受け。ask と同じだが、本番でも聞き直さない（1 回だけ聞く）
 #
 # 音声がだめなとき（関数がない・失敗した・読み込めない）は、ask / ask_text はキーボード入力に、
 # say は画面の表示だけに切り替わる。音声がどうなっていても本体は止まらない。
@@ -66,6 +67,24 @@ class Voice:
         if keyboard_allowed():
             return ask_keyboard(choices)
         self.say("聞き取れませんでした")
+        return None
+
+    def ask_waiting(self, prompt, choices):
+        """受付の待ち受け用。1 回だけ聞く。choices のどれかを返す（だめなら None）
+
+        本番（live）でも聞き直さず、「聞き取れませんでした」とも言わない（誰もいないことが多いため。
+        呼ぶ側が間隔をあけて、また聞く。cloak_voice.run）。開発では ask と同じく、だめならキーボードで聞く
+        """
+        print(f"  {prompt}")
+        try:
+            choice = self.listen(prompt, choices)
+        except VoiceError as e:
+            print("  音声:", e)
+            choice = None
+        if choice is not None:
+            return choice
+        if keyboard_allowed():
+            return ask_keyboard(choices)
         return None
 
     def ask_text(self, prompt):
