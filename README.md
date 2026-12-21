@@ -61,7 +61,7 @@ Hanger-system-forAll/
 │   ├─ main.py            起動とモード選び、クロークモードのコマンド（reg / get / face / del / list / quit）
 │   ├─ home.py            家庭モードの流れ（サイズを聞く → 確認 → 幅を合わせる → 乾いたら落とす）
 │   ├─ config.py          設定（モード・ハンガー数・保存先・画像処理／音声のファイル・サイズと幅・機械のつなぎ方）
-│   ├─ store.py           登録・検索・保存（顔のデータは中身を見ずに預かるだけ）
+│   ├─ store.py           登録・検索・保存（顔のデータは中身を見ずに預かるだけ。読み込み時の検査・1 つ前の保存・復旧）
 │   ├─ vision_client.py   画像処理のファイルを読み込み、measure を呼ぶ窓口
 │   ├─ voice_client.py    音声の窓口。ask（選択肢）/ ask_text（自由な言葉）/ say（案内）。だめならキーボード入力と画面表示
 │   ├─ machine.py         ESP32 へ命令を送り、ESP32 からの知らせ（DRY）を受け取る
@@ -168,6 +168,7 @@ Hanger-system-forAll/
 | ESP32 につながらない | [docs/setup-esp32.md](docs/setup-esp32.md) の「本体から使う」の表 |
 | ESP32 に書き込む方法 | [docs/setup-esp32.md](docs/setup-esp32.md) の「スケッチを書き込む」 |
 | 登録データがどこにあるか | `body/data/people.json`（個人情報。Git には入れない） |
+| 登録データが壊れて起動しない・復旧したい | [docs/data-recovery.md](docs/data-recovery.md)（`python -m body.store check` / `restore`） |
 
 ---
 
