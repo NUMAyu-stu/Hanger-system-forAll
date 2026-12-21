@@ -103,12 +103,26 @@ class Condition3StartupCheck(ProfileTestBase):
         opened.assert_not_called()
         store.assert_not_called()
 
-    def test_live_cloak_is_refused_until_voice_operation(self):
+    def test_live_cloak_with_real_parts_is_allowed(self):
+        # クロークモードは live では声で操作する（#38）ので、本物の部品がそろえば起動してよい
         self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
                  VISION_FILE=ROOT / "vision" / "vision.py")
-        problems = profile.check("cloak")
-        self.assertEqual(len(problems), 1)
-        self.assertIn("#38", problems[0])
+        self.assertEqual(profile.check("cloak"), [])
+
+    def test_live_cloak_with_fake_vision_is_refused(self):
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py")
+        self.assertTrue(any("仮の画像処理" in p for p in profile.check("cloak")))
+
+    def test_live_cloak_uses_voice_not_keyboard(self):
+        from body import main as main_module
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py")
+        calls = []
+        with patch.object(main_module.machine, "open_machine"), \
+                patch.object(main_module, "run_cloak", lambda mc, voice=False: calls.append(voice)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            main_module.main(["--mode", "cloak"])
+        self.assertEqual(calls, [True])
 
     def test_live_home_with_real_parts_is_allowed(self):
         self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py")

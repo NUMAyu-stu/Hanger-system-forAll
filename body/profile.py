@@ -3,8 +3,7 @@
 #
 # 起動の最初（ESP32 にも登録データにも触る前）に check() を呼び、問題があれば起動を止める。
 #   live（本番）: 本物の画像処理・音声・ESP32 が必須。仮のものや「表示だけの機械」では起動しない
-#                 登録データはリポジトリの外。キーボードでのコマンド入力が要るクロークモードは、
-#                 音声で操作できるようになる（#38）まで起動しない
+#                 登録データはリポジトリの外。クロークモードは声で操作する（cloak_voice.py。#38）
 #   test（試験）: 機械を動かさない（MACHINE_MODE は print のみ）。本番の登録データを指していたら止める
 #   dev （開発）: 本番の登録データを指していたら止める
 #
@@ -63,11 +62,8 @@ def check(mode):
             problems.append("live では ESP32 につなぎます。MACHINE_MODE は \"bt\" にしてください")
         if mode in ("cloak", "home") and Path(config.VOICE_FILE).name == "fake_voice.py":
             problems.append("live で仮の音声（tools/fake_voice.py）は使えません。VOICE_FILE を本物にしてください")
-        if mode == "cloak":
-            if Path(config.VISION_FILE).name == "fake_vision.py":
-                problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
-            problems.append("クロークモードはまだキーボードでコマンドを入力するので、live では使えません"
-                            "（音声で操作できるようになる #38 まで）")
+        if mode == "cloak" and Path(config.VISION_FILE).name == "fake_vision.py":
+            problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
     return problems
 
 

@@ -73,7 +73,7 @@ def choose_method(cfg, vc):
         return methods[0]
     words = [METHOD_WORDS[m] for m in methods]
     answer = vc.ask("幅の決め方を選んでください（" + "・".join(words) + "）", words + [CANCEL])
-    if answer is None or answer == CANCEL:
+    if answer not in words:   # None・キャンセル・（ないはずだが）選択肢にない言葉
         vc.say("やめました")
         return None
     return methods[words.index(answer)]
