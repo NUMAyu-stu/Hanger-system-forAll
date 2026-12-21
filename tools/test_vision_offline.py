@@ -471,7 +471,10 @@ class VisionCheckerTests(unittest.TestCase):
         machine = Mock()
         output = io.StringIO()
         self.assertEqual(config.VOICE_FILE.name, "fake_voice.py")
+        # 家庭モードは工程の記録（home_cycle.json）を登録データと同じフォルダに書くので、一時フォルダにする
         with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(config, "DATA_FILE", Path(directory) / "people.json"),
             patch.object(main_module.machine, "open_machine",
                          return_value=machine),
             patch("builtins.input", side_effect=["終わり"]),
@@ -488,13 +491,25 @@ class VisionCheckerTests(unittest.TestCase):
         machine = SimpleNamespace(on_event=None, send=Mock(), close=Mock())
         output = io.StringIO()
 
-        def inject_events(_cfg, active_machine):
+        def inject_events(_cfg, active_machine, cycle):
             active_machine.on_event("WEIGHT:482.50:1.30:1:1")
             active_machine.send.assert_not_called()
+            # DROP は「服を掛けた」工程のときだけ送る（home_cycle.py）。その工程にしてから乾燥を知らせる
+            cycle.set("hanging", 42.0)
             active_machine.on_event("DRY:1")
+            # 返事の処理は別のスレッドで行う。工程が進む（記録が書き終わる）まで待つ
+            import time
+            for _ in range(100):
+                if cycle.stage == "dropping":
+                    break
+                time.sleep(0.02)
+            with cycle.lock:   # 記録はロックを持ったまま書くので、ロックが取れれば書き終わっている
+                pass
 
         self.assertTrue(config.SHOW_WEIGHT_REPORT)
         with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(config, "DATA_FILE", Path(directory) / "people.json"),
             patch.object(main_module.machine, "open_machine",
                          return_value=machine),
             patch.object(main_module, "run_home", side_effect=inject_events),

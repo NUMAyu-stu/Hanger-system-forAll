@@ -19,18 +19,29 @@
 
 import time
 
-from . import home_width, rack
+from . import home_cycle, home_width, rack
+from .home_cycle import HomeCycle
 from .voice_client import Voice
 
 CANCEL = "やめる"
 CMD_HANG = "掛ける"
 CMD_QUIT = "終わり"
+CMD_RESET = "やり直す"   # 手順を最初からにする（服を外してもらってから幅をゼロに戻す）
 CMD_FAKE_DRY = "乾いた"   # 機械なし（print）で試すときだけ使える。ESP32 の乾燥の通知の代わり
 
 
-def run_home(cfg, mc):
+def open_cycle(cfg):
+    """工程の記録を開く（登録データと同じフォルダの home_cycle.json。環境ごとに別）"""
+    return HomeCycle(cfg.DATA_FILE.parent / "home_cycle.json", hanger=cfg.HOME_HANGER,
+                     width_range=cfg.HOME_WIDTH_RANGE_CM)
+
+
+def run_home(cfg, mc, cycle=None):
+    """家庭モード。cycle は工程の記録（home_cycle.py）。省略するとメモリの中だけ（試験用）"""
     vc = Voice(cfg.VOICE_FILE)
     vision_cache = {}   # 幅を「カメラ」で決めるときに、画像処理を 1 回だけ読み込む
+    if cycle is None:
+        cycle = HomeCycle(None, hanger=cfg.HOME_HANGER, width_range=cfg.HOME_WIDTH_RANGE_CM)
     print(f"家庭モード / 音声: {vc.path.name} / 機械: {cfg.MACHINE_MODE} / ハンガー {cfg.HOME_HANGER}")
     if vc.load_error:
         print("  注意:", vc.load_error, "（キーボード入力だけで動きます）")
@@ -38,13 +49,17 @@ def run_home(cfg, mc):
     if not rack.is_ready(mc.rack_status) and mc.connected:
         print("  （初期化は、家庭モードを終えて python run.py --mode rack で行います）")
 
+    print(f"  [工程] {cycle.describe()}")
+
     live = getattr(cfg, "PROFILE", "dev") == "live"
-    commands = [CMD_HANG, CMD_QUIT]
+    commands = [CMD_HANG, CMD_RESET, CMD_QUIT]
     # 仮の「乾いた」は、機械なしで試すときだけ。本番（live）では使わない（Issue #31）
     if cfg.MACHINE_MODE == "print" and not live:
         commands.insert(1, CMD_FAKE_DRY)
 
     while True:
+        # 新しい接続（起動時の最初の接続・再接続）を見つけたら、ゼロ調整か、記録した工程に合わせる
+        home_cycle.watch_connection(cfg, vc, mc, cycle)
         cmd = vc.ask("何をしますか？", commands)
         if cmd is None and live:
             # 本番では、聞き取れなくても終わらず、また聞く（キーボードで終わらせる手段がないため）
@@ -53,12 +68,17 @@ def run_home(cfg, mc):
         if cmd is None or cmd == CMD_QUIT:
             break
         if cmd == CMD_HANG:
-            do_hang(cfg, vc, mc, vision_cache)
+            # 服は 1 枚ずつ。前の服の手順が終わり、幅がゼロに戻ってから次の服（home_cycle.py）
+            if home_cycle.ready_for_new_garment(cfg, vc, mc, cycle):
+                do_hang(cfg, vc, mc, vision_cache, cycle)
+        elif cmd == CMD_RESET:
+            home_cycle.reset(cfg, vc, mc, cycle)
         elif cmd == CMD_FAKE_DRY:
             mc.simulate(f"DRY:{cfg.HOME_HANGER}")
 
 
-def do_hang(cfg, vc, mc, vision_cache=None):
+def do_hang(cfg, vc, mc, vision_cache=None, cycle=None):
+    """幅を決めて PUT を送る。cycle があれば、受け付けられたときに「服を掛けた」工程を記録する"""
     n = cfg.HOME_HANGER
     # 幅を聞く前に確かめる（答えてから「動かせません」にならないように）
     ready = rack.check_ready(mc, vc.say)
@@ -84,6 +104,10 @@ def do_hang(cfg, vc, mc, vision_cache=None):
     if result == rack.NOT_DONE:
         vc.say("ハンガーの幅は変わりません")
         return
+    if cycle is not None:
+        # 受け付けられた（または結果不明）: この服の手順の始まり。返事がなくても届いているかもしれないので、
+        # 乾いたら 1 回だけ落とせるよう「服を掛けた」工程にする
+        cycle.set("hanging", cm)
     if result == rack.UNKNOWN:
         # 返事がないだけで、届いて動いているかもしれない。「変わりません」とは言わない
         vc.say("幅が変わったか分かりません。動きが止まったのを確かめてから、服を掛けてください")
@@ -93,8 +117,11 @@ def do_hang(cfg, vc, mc, vision_cache=None):
         print(f"  （機械なしで試すときは「{CMD_FAKE_DRY}」で、乾いたことにできます）")
 
 
-def make_dry_handler(mc):
+def make_dry_handler(mc, cycle=None):
     """家庭モード: ESP32 から DRY:番号 が来たら DROP:番号 を返す
+
+    cycle（工程の記録）があれば、服を掛けた工程のときだけ 1 回送る（home_cycle.make_drop_requester）。
+    なければ、来るたびに送る（試験用の古い動き）。
 
     受信の途中で呼ばれるので、ここでは読み上げ（vc.say）も、返事待ち（ticket.wait）もしない。
     受信が止まらないように。ESP32 が断ったときは machine.py が理由を表示する。
@@ -104,9 +131,14 @@ def make_dry_handler(mc):
     準備ができていなければ送らず、machine.py が理由を表示する（同じ表示は繰り返さない）。
     ESP32 も DROP の前に自分で確かめる。
     """
+    request = home_cycle.make_drop_requester(mc, cycle) if cycle is not None else None
+
     def handle(line):
         n = parse_dry(line)
         if n is None:
+            return
+        if request is not None:
+            request(n)
             return
         print(f"\n  ハンガー {n} が乾きました → 解除を依頼します", flush=True)
         mc.send(f"DROP:{n}")
