@@ -69,11 +69,11 @@ python -m pip freeze
 
 モデルは Git に含めず、既存の承認済みファイルを `vision/models/` に配置します。現行コードは次のファイルを直接参照し、欠落時はエラーを返します。`tools/setup_models.py` は存在せず、コードによるモデル自動取得も行いません。
 
-| ファイル | 用途 | サイズ | SHA-256 |
-|---|---|---:|---|
-| `face_detection_yunet_2023mar.onnx` | YuNet 顔検出 | 232,589 bytes | `8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4` |
-| `face_recognition_sface_2021dec.onnx` | SFace 顔特徴量 | 38,696,353 bytes | `0BA9FBFA01B5270C96627C4EF784DA859931E02F04419C829E83484087C34E79` |
-| `yolo11n-pose.pt` | YOLO11 Pose | 6,255,593 bytes | `869E83FCDFFDC7371FA4E34CD8E51C838CC729571D1635E5141E3075E9319DC0` |
+| ファイル | 用途 | サイズ | SHA-256 | ライセンス |
+|---|---|---:|---|---|
+| `face_detection_yunet_2023mar.onnx` | YuNet 顔検出 | 232,589 bytes | `8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4` | MIT |
+| `face_recognition_sface_2021dec.onnx` | SFace 顔特徴量 | 38,696,353 bytes | `0BA9FBFA01B5270C96627C4EF784DA859931E02F04419C829E83484087C34E79` | Apache-2.0 |
+| `yolo11n-pose.pt` | YOLO11 Pose | 6,255,593 bytes | `869E83FCDFFDC7371FA4E34CD8E51C838CC729571D1635E5141E3075E9319DC0` | AGPL-3.0 |
 
 ネット接続がある場合は、公式 URL から一括取得した直後に `tools/verify_models.py` で存在・LFS ポインタ/HTML 混入・サイズ・SHA-256 を検証できます（オフライン環境では LAN 上の `scp` や USB で既存ファイルを転送して配置します）。
 
