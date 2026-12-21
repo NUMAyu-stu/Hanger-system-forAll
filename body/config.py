@@ -16,6 +16,8 @@ MODE = "cloak"
 # ---- ハンガーと保存先 ----
 HANGER_COUNT = 4                       # esp32/hanger_esp32/bt_command.h の HANGER_COUNT と同じにする
 DATA_FILE = HERE / "data" / "people.json"
+# 肩幅が必須のハンガー（伸縮ハンガー）。ほかの番号（固定ハンガー）は肩幅なし（null）でも正常（Issue #32）
+WIDTH_HANGERS = (1,)
 
 
 # ---- 画像処理のファイル（measure 関数があるファイル）----

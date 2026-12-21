@@ -33,7 +33,7 @@ import argparse
 
 from . import config, machine, rack
 from .home import make_dry_handler, parse_dry, run_home
-from .store import Store
+from .store import Store, StoreError, StoreSaveError
 from .voice_client import Voice
 from .vision_client import Vision, VisionError
 from .weight_report import make_weight_handler
@@ -96,7 +96,16 @@ def do_register(vs, st, mc, name, vc=None):
         show_score(s)
         return
 
-    p = st.register(name, s.shoulder_cm, s.face)
+    try:
+        p = st.register(name, s.shoulder_cm, s.face)
+    except StoreSaveError as e:
+        # 保存できなければ登録もしていない（メモリも元のまま）。ハンガーにも命令を送らない
+        say(vc, "登録データを保存できなかったので、登録しませんでした")
+        print(f"  （{e}）")
+        return
+    if p is None:
+        say(vc, "空いているハンガーがありません")
+        return
     say(vc, f"{p.name} さんを登録しました。ハンガー {p.hanger} 番です")
     print(f"  （肩幅 {p.shoulder_cm} cm）")
     # 測っている間に接続が変わったら、送らずに取り消す（確かめたのは前の接続の状態なので）
@@ -142,7 +151,12 @@ def do_get_by_face(vs, st, mc, vc=None):
 
 
 def do_delete(st, name, vc=None):
-    p = st.remove(name)
+    try:
+        p = st.remove(name)
+    except StoreSaveError as e:
+        say(vc, "登録データを保存できなかったので、消しませんでした")
+        print(f"  （{e}）")
+        return
     if p is None:
         say(vc, f"{name} さんは登録されていません")
         return
@@ -200,7 +214,16 @@ def main(argv=None):
 
 
 def run_cloak(mc):
-    st = Store(config.DATA_FILE, config.HANGER_COUNT)
+    try:
+        st = Store(config.DATA_FILE, config.HANGER_COUNT)
+    except StoreError as e:
+        # 壊れた登録データを空のデータとして扱って、勝手に新しく割り当てを始めない（Issue #32）
+        print("クロークモードを起動できません。")
+        print(f"  {e}")
+        return
+    except OSError as e:
+        print(f"クロークモードを起動できません。登録データを読めません（{e}）")
+        return
     vs = Vision(config.VISION_FILE)
     vc = Voice(config.VOICE_FILE)
     print(f"クロークモード / 画像処理: {vs.path.name} / 音声: {vc.path.name} / 機械: {config.MACHINE_MODE}")
