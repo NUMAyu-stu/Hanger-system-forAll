@@ -203,8 +203,9 @@ class MockIntegrationTests(unittest.TestCase):
         mc = _RecordingPrintMachine()
         mc.on_event = body_home.make_dry_handler(mc)
 
+        # 最初の「動かしてください」は、つないだときの幅のゼロ調整の確認（服 1 枚ごとの循環。home_cycle.py）
         # 「サイズ」は幅の決め方の質問への答え（Issue #13 で、幅の決め方を 4 つから選ぶようになった）
-        spoken_texts = iter(["掛ける", "サイズ", "エムサイズ", "動かしてください", "乾いた", "終わり"])
+        spoken_texts = iter(["動かしてください", "掛ける", "サイズ", "エムサイズ", "動かしてください", "乾いた", "終わり"])
         vc = body_home.Voice(ROOT / "voice" / "voice.py")
         self.assertIsNone(vc.load_error)
         voice_globals = vc.listen_fn.__globals__
@@ -232,7 +233,8 @@ class MockIntegrationTests(unittest.TestCase):
         ):
             body_home.run_home(config, mc)
 
-        self.assertEqual(mc.commands, ["PUT:1:42.0", "DROP:1"])
+        # ゼロ戻しのあとは、動き終わるまで STATUS を聞き直す（home_cycle.wait_done）。動かす命令だけを比べる
+        self.assertEqual([c for c in mc.commands if c != "STATUS"], ["ZERO:1", "PUT:1:42.0", "DROP:1"])
 
     def test_home_mode_cancel_and_negation_emit_no_put_command(self):
         mc = _RecordingPrintMachine()

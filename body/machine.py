@@ -123,7 +123,7 @@ class Ticket:
         return self.result == "OK" or (self.result or "").startswith("STATUS:")
 
 
-MOTION_COMMANDS = ("GET:", "PUT:", "DROP:")   # 機構を動かす命令
+MOTION_COMMANDS = ("GET:", "PUT:", "DROP:", "ZERO:")   # 機構を動かす命令（ZERO は提案中。home_cycle.py）
 
 
 def is_motion(text):

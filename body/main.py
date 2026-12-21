@@ -32,7 +32,7 @@
 import argparse
 
 from . import cloak_voice, config, machine, profile, rack
-from .home import make_dry_handler, parse_dry, run_home
+from .home import make_dry_handler, open_cycle, parse_dry, run_home
 from .store import Store, StoreError, StoreSaveError
 from .voice_client import Voice
 from .vision_client import Vision, VisionError
@@ -203,8 +203,11 @@ def main(argv=None):
         print(f"  注意: {line}")
 
     mc = machine.open_machine(config)
+    cycle = None
     if args.mode == "home":
-        on_dry = make_dry_handler(mc)
+        # 家庭モードの工程の記録（服 1 枚ごとの循環。home_cycle.py）。DRY → DROP もこれを見て 1 回だけ
+        cycle = open_cycle(config)
+        on_dry = make_dry_handler(mc, cycle, config)
     else:
         on_dry = make_cloak_dry_handler()
     on_weight = make_weight_handler(config.SHOW_WEIGHT_REPORT)
@@ -223,7 +226,7 @@ def main(argv=None):
     code = 0
     try:
         if args.mode == "home":
-            run_home(config, mc)
+            run_home(config, mc, cycle)
         elif args.mode == "rack":
             run_rack(mc)
         else:
