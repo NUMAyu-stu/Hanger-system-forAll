@@ -14,6 +14,9 @@
 #
 # ただし本番（環境 live。Issue #31）では、キーボード入力に切り替えない。
 # 「もう一度言ってください」と音声で LIVE_RETRIES 回まで聞き直し、だめなら None（やめた扱い）を返す。
+#
+# キーボードの入力は、すべて半角英数字（keyboard_keys.py）。選択肢は hang / yes などの半角英語か番号で答える。
+# 音声で聞き取れずにキーボードに切り替わったときは、選択肢に onemore（もう一度音声で聞く）が加わる。
 
 import importlib.util
 import json
@@ -21,8 +24,10 @@ import sys
 from pathlib import Path
 
 from . import config
+from .keyboard_keys import ONEMORE, describe, keys_for, match, normalize, read_half_width
 
 LIVE_RETRIES = 3   # 本番で、聞き取れなかったときに聞き直す回数（最初の 1 回を含む）
+AGAIN = object()   # キーボードで onemore と答えた（もう一度音声で聞く）
 
 
 def keyboard_allowed():
@@ -61,11 +66,16 @@ class Voice:
         本番（live）ではキーボードに切り替えず、音声で聞き直す。それでもだめなら None
         """
         print(f"  {prompt}")
-        choice = self._retry(lambda: self.listen(prompt, choices))
-        if choice is not None:
-            return choice
-        if keyboard_allowed():
-            return ask_keyboard(choices)
+        while True:
+            choice = self._retry(lambda: self.listen(prompt, choices))
+            if choice is not None:
+                return choice
+            if not keyboard_allowed():
+                break
+            choice = ask_keyboard(choices, onemore=self.listen_fn is not None)
+            if choice is not AGAIN:
+                return choice
+            print("  もう一度、声で聞きます")
         self.say("聞き取れませんでした")
         return None
 
@@ -76,16 +86,20 @@ class Voice:
         呼ぶ側が間隔をあけて、また聞く。cloak_voice.run）。開発では ask と同じく、だめならキーボードで聞く
         """
         print(f"  {prompt}")
-        try:
-            choice = self.listen(prompt, choices)
-        except VoiceError as e:
-            print("  音声:", e)
-            choice = None
-        if choice is not None:
-            return choice
-        if keyboard_allowed():
-            return ask_keyboard(choices)
-        return None
+        while True:
+            try:
+                choice = self.listen(prompt, choices)
+            except VoiceError as e:
+                print("  音声:", e)
+                choice = None
+            if choice is not None:
+                return choice
+            if not keyboard_allowed():
+                return None
+            choice = ask_keyboard(choices, onemore=self.listen_fn is not None)
+            if choice is not AGAIN:
+                return choice
+            print("  もう一度、声で聞きます")
 
     def ask_text(self, prompt):
         """名前など自由な言葉を聞く。だめならキーボードで聞く。聞いた文を返す（入力が終わったら None）
@@ -93,11 +107,16 @@ class Voice:
         本番（live）ではキーボードに切り替えず、音声で聞き直す。それでもだめなら None
         """
         print(f"  {prompt}")
-        text = self._retry(lambda: self.listen_text(prompt))
-        if text:
-            return text
-        if keyboard_allowed():
-            return ask_keyboard_text()
+        while True:
+            text = self._retry(lambda: self.listen_text(prompt))
+            if text:
+                return text
+            if not keyboard_allowed():
+                break
+            text = ask_keyboard_text(onemore=self.listen_text_fn is not None)
+            if text is not AGAIN:
+                return text
+            print("  もう一度、声で聞きます")
         self.say("聞き取れませんでした")
         return None
 
@@ -177,26 +196,38 @@ class Voice:
         return reply
 
 
-def ask_keyboard(choices):
-    """キーボードで choices のどれかを入力してもらう。入力が終わったら（Ctrl+Z / Ctrl+D）None"""
+def ask_keyboard(choices, onemore=False):
+    """キーボードで choices のどれかを、半角英語（hang / yes など）か番号で入力してもらう
+
+    choices の言葉（日本語）を返す。入力が終わったら（Ctrl+Z / Ctrl+D）None。
+    onemore が真なら、選択肢に onemore（もう一度音声で聞く）を加え、選ばれたら AGAIN を返す
+    """
+    pairs = keys_for(choices)
+    extra = [f"{ONEMORE}=もう一度声で"] if onemore else []
     while True:
-        try:
-            text = input(f"  キーボードで入力してください [{' / '.join(choices)}]: ").strip()
-        except EOFError:
+        text = read_half_width(f"  キーボードで入力してください [{describe(pairs, extra)}]: ")
+        if text is None:
             return None
-        for c in choices:
-            if text.lower() == c.lower():
-                return c
-        print("  選択肢のどれかを入力してください")
+        if onemore and normalize(text) == ONEMORE:
+            return AGAIN
+        choice = match(text, pairs)
+        if choice is not None:
+            return choice
+        print("  選択肢のどれかを、半角英語（= の左側）で入力してください")
 
 
-def ask_keyboard_text():
-    """キーボードで自由な言葉を入力してもらう。入力が終わったら（Ctrl+Z / Ctrl+D）None"""
+def ask_keyboard_text(onemore=False):
+    """キーボードで自由な言葉を半角英数字で入力してもらう。入力が終わったら（Ctrl+Z / Ctrl+D）None
+
+    onemore が真なら、onemore と入力すると AGAIN を返す（もう一度音声で聞く）
+    """
+    hint = "。もう一度声で聞くなら onemore" if onemore else ""
     while True:
-        try:
-            text = input("  キーボードで入力してください: ").strip()
-        except EOFError:
+        text = read_half_width(f"  キーボードで入力してください（半角英数字{hint}）: ")
+        if text is None:
             return None
+        if onemore and normalize(text) == ONEMORE:
+            return AGAIN
         if text:
             return text
         print("  何か入力してください")

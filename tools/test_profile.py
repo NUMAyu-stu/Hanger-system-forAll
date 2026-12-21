@@ -274,7 +274,7 @@ class Condition2LiveDataUnchanged(ProfileTestBase):
         with patch.dict(os.environ, {"HANGER_DATA_DIR": str(self.state / "testdata")}):
             for env in ("dev", "test"):
                 with self.subTest(env=env):
-                    steps = iter(["reg 試験の人", "試験の人", "list", "del 試験の人", "quit"])
+                    steps = iter(["reg shiken", "shiken", "list", "del shiken", "quit"])
                     with patch("builtins.input", lambda _p="": next(steps)), \
                             contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(main_module.main(["--env", env, "--mode", "cloak"]), 0)
@@ -299,7 +299,7 @@ class Condition4LiveBlocksTestPaths(ProfileTestBase):
         self.use("dev")
         vc = voice_client.Voice(ROOT / "tools" / "fake_voice.py")
         vc.listen_fn = lambda prompt, choices: {"ok": False, "message": "聞き取れません（試験）"}
-        with patch("builtins.input", return_value="掛ける"), contextlib.redirect_stdout(io.StringIO()):
+        with patch("builtins.input", return_value="hang"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(vc.ask("何をしますか？", ["掛ける", "終わり"]), "掛ける")
 
     def test_fake_dry_is_not_offered_in_live(self):
