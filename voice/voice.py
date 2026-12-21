@@ -27,7 +27,9 @@ _AUDIO_LOCK = threading.RLock()
 _WORKER_LOCK = threading.Lock()
 _WORKER: _AzureSdkWorker | None = None
 
-_DEFAULT_TIMEOUT_SECONDS = 15.0
+# VOICE_TIMEOUT_SEC は「問いかけの読み上げ完了後、答える時間」の上限。
+# 読み上げ自体は VOICE_TTS_TIMEOUT_SEC で別に制限し、この期限には数えない。
+_DEFAULT_TIMEOUT_SECONDS = 25.0
 _MAX_TIMEOUT_SECONDS = 30.0
 _MAX_DIAGNOSTIC_TIMEOUT_SECONDS = 60.0
 _TIMEOUT_CLEANUP_RESERVE_SEC = 0.35
@@ -873,10 +875,12 @@ def _listen(prompt: str, choices: list[str] | None) -> dict[str, object]:
     try:
         timeout_sec = _timeout_seconds()
         reserve = min(_TIMEOUT_CLEANUP_RESERVE_SEC, timeout_sec * 0.15)
-        deadline = time.monotonic() + timeout_sec - reserve
         with _AUDIO_LOCK:
-            _get_worker(_remaining(deadline))
-            _speak(prompt, deadline)
+            _get_worker(_MAX_TIMEOUT_SECONDS)
+            # 問いかけの読み上げは答える時間に数えない。
+            # 読み上げ完了時点から timeout_sec を数える。
+            _speak(prompt)
+            deadline = time.monotonic() + timeout_sec - reserve
 
             for attempt in range(_MAX_ATTEMPTS):
                 _play_ready_beep()
@@ -908,7 +912,10 @@ def _listen(prompt: str, choices: list[str] | None) -> dict[str, object]:
                 if attempt + 1 < _MAX_ATTEMPTS:
                     if deadline - time.monotonic() < _MIN_RETRY_REMAINING_SEC:
                         break
-                    _speak(_RETRY_PROMPT, deadline)
+                    # 再案内の読み上げ中も答える時間は進めない。
+                    retry_started_at = time.monotonic()
+                    _speak(_RETRY_PROMPT)
+                    deadline += time.monotonic() - retry_started_at
 
         if os.environ.get("VOICE_DIAGNOSTICS") == "1":
             print(

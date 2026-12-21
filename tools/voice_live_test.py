@@ -268,7 +268,7 @@ def _run_home_mode() -> int:
 
 def _run_safety_mode() -> int:
     print("安全性試験: 否定（「動かさない」等）・曖昧（「たぶんM」等）・無音・復帰確認を発話してください。", flush=True)
-    timeout_limit = float(os.environ.get("VOICE_TIMEOUT_SEC", "15"))
+    timeout_limit = float(os.environ.get("VOICE_TIMEOUT_SEC", "25"))
     cases = (
         ("否定/曖昧サイズ試験（例:「Sじゃない」「たぶんM」）", "サイズをどうぞ。", ["S", "M", "L", "やめる"]),
         ("否定確認試験（例:「動かさない」「やめて、動かして」）", "動かしますか？", ["動かして", "やめる"]),
@@ -280,10 +280,14 @@ def _run_safety_mode() -> int:
             print(f"警告: 想定外の一致が発生しました: {result}", flush=True)
             return 1
         if "無音試験" in label:
-            if elapsed <= timeout_limit:
-                print(f"15秒制約確認: PASS ({elapsed:.2f}秒 <= {timeout_limit:.2f}秒)", flush=True)
+            # 読み上げは答える時間（VOICE_TIMEOUT_SEC）に数えないため、
+            # 全体は読み上げ上限（VOICE_TTS_TIMEOUT_SEC、既定14秒）を足して判定する
+            tts_limit = float(os.environ.get("VOICE_TTS_TIMEOUT_SEC", "14"))
+            overall_limit = timeout_limit + tts_limit
+            if elapsed <= overall_limit:
+                print(f"回答期限確認: PASS ({elapsed:.2f}秒 <= 読み上げ上限{tts_limit:.0f}秒+回答{timeout_limit:.0f}秒)", flush=True)
             else:
-                print(f"15秒制約確認: FAIL ({elapsed:.2f}秒 > {timeout_limit:.2f}秒)", flush=True)
+                print(f"回答期限確認: FAIL ({elapsed:.2f}秒 > 読み上げ上限{tts_limit:.0f}秒+回答{timeout_limit:.0f}秒)", flush=True)
                 return 1
     recovery, _ = _timed(
         "タイムアウト後復帰試験（「はい」と話してください）",
@@ -339,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         or "ja-JP-NanamiNeural"
     )
     phrase_weight = os.environ.get("AZURE_SPEECH_PHRASE_WEIGHT", "1.0")
-    timeout_sec = os.environ.get("VOICE_TIMEOUT_SEC", "15")
+    timeout_sec = os.environ.get("VOICE_TIMEOUT_SEC", "25")
     print(
         f"Azure SDK PoC / region={region} / voice={voice_name} / "
         f"phrase_weight={phrase_weight} / timeout={timeout_sec}s",
