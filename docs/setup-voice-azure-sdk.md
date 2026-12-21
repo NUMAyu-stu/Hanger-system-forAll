@@ -14,8 +14,9 @@
 | `voice/voice.py` | `VOICE_PROTOCOL.md` 互換 API（`listen` / `listen_text` / `speak` / `close`）、15秒期限管理・強制停止、半二重制御、表現揺れ正規化・否定/曖昧/途中切れ拒否 |
 | `voice/azure_sdk_worker.py` | 常駐サブプロセス（`SpeechRecognizer` / `SpeechSynthesizer` 再利用、事前接続、`PhraseListGrammar.clear()`、SDK標準無音設定、再生完了待ち＋ガード） |
 | `tools/official_min_stt.py` | Microsoft 公式最小 STT サンプル（切り分け用） |
-| `tools/voice_live_test.py` | 単体・対話ライブ試験ランナー（`p0-tts` / `p0-stt` / `tts-bench` / `cloak` / `home` / `safety`） |
-| `tools/test_voice_azure_sdk.py` | オフライン SDK 構築・Mock・実サブプロセス強制中断の自動テスト（11件） |
+| `tools/voice_live_test.py` | 単体・対話ライブ試験ランナー（`p0-tts` / `p0-stt` / `tts-bench` / `cloak` / `home` / `safety` / `noise`） |
+| `tools/run_voice_guided_test.ps1` | Windows 向け対話案内ランナー（`VOICE_DIAGNOSTICS=1`、ログ保存、鍵マスク。`-PythonPath` / `VOICE_PYTHON` / アクティブ venv 等で実行 Python を解決） |
+| `tools/test_voice_azure_sdk.py` | オフライン SDK 構築・Mock・実サブプロセス強制中断の自動テスト（16件） |
 
 ---
 
@@ -24,22 +25,19 @@
 ### Raspberry Pi 5（64-bit OS / `aarch64` 前提）
 `azure-cognitiveservices-speech` は 64-bit ARM (`aarch64`) のみ対応しています（32-bit `armhf` 非対応）。先に OS とオーディオデバイスを確認してください。
 
+画像認識と音声認識は同一プロセスで動かすため、**通常は [setup-raspi.md](setup-raspi.md) の共通 venv `~/hanger-venv` へ `body` / `vision` / `voice` の `requirements.txt` をまとめて導入**します。
+
 ```bash
+# 共通環境の確認（~/hanger-venv 構築手順は docs/setup-raspi.md §2）
 uname -m && cat /etc/os-release
 arecord -l && aplay -l
+source ~/hanger-venv/bin/activate
+python -m pip install -r voice/requirements.txt
+python -m pip check
+python -c 'import azure.cognitiveservices.speech; print("azure speech import OK")'
 ```
 
-必要な OS ライブラリと Python パッケージを導入します（作業前に手順を確認してから実行してください）。
-
-```bash
-sudo apt update
-sudo apt install -y ca-certificates libasound2-dev libssl-dev
-python3 -m venv ~/voice-sdk-venv
-source ~/voice-sdk-venv/bin/activate
-pip install --upgrade pip
-pip install -r voice/requirements.txt
-```
-
+※ 音声単体の切り分けで別 venv を使う場合のみ、一時的に `~/voice-sdk-venv` 等を作成しても構いません（OS パッケージ `ca-certificates libasound2-dev libssl-dev` が必要）。
 ※ USB マイクとスピーカーが別デバイスになる環境では、OS の既定デバイス（PipeWire / PulseAudio 設定、または `~/.asoundrc` の `pcm.!default`）を設定して `use_default_microphone=True` / `use_default_speaker=True` から使える状態にしてください。
 
 ### Windows
@@ -110,6 +108,6 @@ Remove-Item Env:AZURE_SPEECH_KEY -ErrorAction SilentlyContinue
 
 ## 5. 既知の制限・未検証事項
 
-- **Raspberry Pi 5 実機検証は未実施**：`aarch64` 上での `azure-cognitiveservices-speech==1.53.1` 起動、ALSA/PipeWire 既定デバイス動作、15 秒総期限、画像認識（YOLO/YuNet/SFace）併用負荷、および `AZURE_SPEECH_PHRASE_WEIGHT` 1.0 / 2.0 比較は Pi 実機で確認が必要です。
-- **異常時 15 秒超過の残件**：Windows 実音声 `safety` 試験において、タイムアウト時のワーカー終了待ち（`wait(0.5)`）および長文の再案内により実測 `15.17〜15.64秒` となる事象を確認しています。タイムアウト時の即時強制終了（`close(force=True)`）と再案内短縮（例：「もう一度お願いします。」）で `15.00秒` 未満へ収める予定です。
-- **本体統合前の合意事項**：`body/config.py` の `VOICE_FILE` 切替や `listen_text` / `speak`・15 秒計測範囲の本番採用は本体担当との合意後に進めます。
+- **Raspberry Pi 5 実機検証は未実施**：`aarch64` 上での `azure-cognitiveservices-speech==1.53.1` 起動、共通 `~/hanger-venv` での画像認識との共存、ALSA/PipeWire 既定デバイス動作、15 秒総期限、画像認識（YOLO/YuNet/SFace）併用負荷、および `AZURE_SPEECH_PHRASE_WEIGHT` 1.0 / 2.0 比較は Pi 実機で確認が必要です。
+- **15 秒時間制限の改善版実測が未完了**：`7236e67` でタイムアウト時の即時強制終了（`close(force=True)`）・短縮再案内・残り時間判定を実装し、オフラインテスト 16 件は PASS 済みです。ただし改善版での Windows / Pi 実音声における初回コールドスタート・長文 TTS 後の発話猶予・タイムアウト直後の復帰秒数・周囲会話 4 条件比較（`noise`）は未実測です。実測結果に基づき、15 秒上限維持か見直しかを本体担当と合意して判断します。
+- **本体統合の現在地・合意事項**：`VOICE_PROTOCOL.md` への `listen_text` / `speak` 追加および `body/voice_client.py` の `ask` / `ask_text` / `say` は PR #39 で `main` に反映済みです。`body/config.py` の `VOICE_FILE` 切替、クローク本体の本番音声ループ・キーボードフォールバック抑止（Issue #38）、および 15 秒上限の妥当性評価は本体担当との合意後に進めます。

@@ -2,61 +2,72 @@
 
 この手順は、現行コードと依存ファイルをもとにした準備手順です。Raspberry Pi 5、カメラ、マイク、スピーカー上ではまだ検証していません。Windows の `.venv` やライブラリをそのまま Pi にコピーしないでください。
 
-現在の `body/config.py` は `fake_vision`、`fake_voice`、`print` を使います。また、クロークモードはキーボード入力です。実音声で画面・キーボードなしに使う機能は未実装です。実機切替や機構接続は、担当者と安全条件を確認してから行ってください。
+現在の `body/config.py` は `fake_vision`、`fake_voice`、`print` を使います。音声バックエンド（`voice/voice.py`、Azure Speech SDK）と本体側の音声入口（`body/voice_client.py` の `ask` / `ask_text` / `say`）は実装済みですが、クローク本体の本番音声ループ・キーボードフォールバック抑止（Issue #38）および Pi 実機検証は未完了です。実機切替や機構接続は、担当者と安全条件を確認してから行ってください。
 
-この手順の対象はPi側の画像・音声環境です。ESP32を含む全体統合・機構確認はIssue #15の担当者と連携して進めます。
+この手順の対象は Pi 側の画像・音声環境（同一プロセスで動かす共通 venv `~/hanger-venv`）です。ESP32 を含む全体統合・機構確認は Issue #15 の担当者と連携して進めます。
 
-ESP32 の準備は [setup-esp32.md](setup-esp32.md)、命令の受け渡しは [esp32-commands.md](esp32-commands.md) を参照してください。
+関連資料：
+- 音声（Azure Speech SDK）の詳細・実測手順：[setup-voice-azure-sdk.md](setup-voice-azure-sdk.md)
+- ESP32 の準備：[setup-esp32.md](setup-esp32.md)
+- 命令の受け渡し：[esp32-commands.md](esp32-commands.md)
 
 ---
 
 ## 1. Pi の環境を記録する
 
-Pi 到着後、インストール前にOS、CPUアーキテクチャ、Python、空き容量を記録してください。
+Pi 到着後、インストール前に OS、CPU アーキテクチャ、Python、メモリ、空き容量、オーディオデバイスを記録してください。`azure-cognitiveservices-speech` は 64-bit ARM (`aarch64`) のみ対応しています。
 
 ```sh
 cat /etc/os-release
 uname -m
 lscpu
 python3 --version
+free -h
 df -h
+command -v arecord && arecord -l
+command -v aplay && aplay -l
 ```
 
-使用するOS/PythonとARM64向けwheelの互換性はPi上で確認してください。WindowsのPython 3.13環境と同じバージョンを使えるとは限りません。依存関係が入らない場合は、`--break-system-packages`などで回避せず、OS/Pythonとエラーを記録してチームで決めてください。
+使用する OS / Python と ARM64 向け wheel の互換性は Pi 上で確認してください。Windows の Python 3.13 環境と同じバージョンを使えるとは限りません。依存関係が入らない場合は、`--break-system-packages` などで回避せず、OS / Python とエラーを記録してチームで決めてください。`arecord` / `aplay` がない場合は、勝手に導入せず必要パッケージを確認します。
 
-音声のサービスとライブラリは未選定です。Pi到着後は、利用可能なら `command -v arecord` / `command -v aplay` と `arecord -l` / `aplay -l` でマイク・スピーカーを調べてください。これらのコマンドがない場合は、勝手に導入せず必要パッケージを確認します。
+## 2. 必要なライブラリを入れる（共通 venv `~/hanger-venv`）
 
-## 2. 必要なライブラリを入れる
+本体と画像処理・音声処理は同一プロセスで動くため、**1 つの venv（`~/hanger-venv`）に 3 つの `requirements.txt` をまとめて導入**します。
 
-現行の依存定義は `body/requirements.txt`（pyserial）と `vision/requirements.txt`（NumPy、OpenCV、Ultralytics）です。バージョンは固定されていません。
+現行の依存定義：
+- `body/requirements.txt`（`pyserial`）
+- `vision/requirements.txt`（NumPy、OpenCV、Ultralytics。バージョン未固定のため Pi の解決結果を記録）
+- `voice/requirements.txt`（`azure-cognitiveservices-speech==1.53.1`）
 
-Pi純正カメラを使う場合、Picamera2はOSのlibcameraと合わせるためaptで導入し、システムパッケージが見えるvenvを使います。
+Pi 純正カメラ（CSI）を使う場合、Picamera2 は OS の libcamera と合わせるため apt で導入し、システムパッケージが見える venv を使います。音声 SDK 用に `ca-certificates`・`libasound2-dev`・`libssl-dev` も同時に導入します。
 
 ```sh
 sudo apt update
-sudo apt install -y python3-venv python3-picamera2
+sudo apt install -y python3-venv python3-picamera2 ca-certificates libasound2-dev libssl-dev
 python3 -m venv --system-site-packages ~/hanger-venv
 source ~/hanger-venv/bin/activate
-python -m pip install -r body/requirements.txt -r vision/requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r body/requirements.txt -r vision/requirements.txt -r voice/requirements.txt
 python -m pip check
 ```
 
-Picamera2を使わない場合、`python3-picamera2`は不要です。カメラとOpenCVのimportを実機で確認してください。上記コマンドはPi上で未実行です。
+USB カメラのみを使う場合は `python3-picamera2` を省略できます。上記コマンドは Pi 上で未実行です。
 
-インストール後、使用する機能に必要なimportを実行し、結果とバージョンを記録してください。
+インストール後、使用する機能に必要な import を実行し、結果とバージョンを記録してください。
 
 ```sh
-python -c 'import numpy, cv2, torch, torchvision, serial; from ultralytics import YOLO; print("vision imports OK")'
+python -c 'import numpy, cv2, torch, torchvision, serial; from ultralytics import YOLO; print("vision/body imports OK")'
+python -c 'import azure.cognitiveservices.speech as speechsdk; print("azure speech import OK")'
 # CSIカメラの場合
 python -c 'from picamera2 import Picamera2; print("picamera2 import OK")'
 python -m pip freeze
 ```
 
-このimport確認だけではモデルロード、カメラ撮影、実時間性能の確認にはなりません。参考資料: [Picamera2公式](https://github.com/raspberrypi/picamera2/tree/main#readme)、[PyTorch公式インストール案内](https://docs.pytorch.org/get-started/locally/)、[Ultralytics Raspberry Piガイド](https://docs.ultralytics.com/guides/raspberry-pi)。記載内容は参考であり、本プロジェクトの実機動作を証明するものではありません。
+この import 確認だけではモデルロード、カメラ撮影、音声入出力、実時間性能の確認にはなりません。参考資料：[Picamera2公式](https://github.com/raspberrypi/picamera2/tree/main#readme)、[PyTorch公式インストール案内](https://docs.pytorch.org/get-started/locally/)、[Ultralytics Raspberry Piガイド](https://docs.ultralytics.com/guides/raspberry-pi)。
 
-## 3. モデルを配置する
+## 3. モデルを配置・検証する
 
-モデルはGitに含めず、既存の承認済みファイルを `vision/models/` に配置します。現行コードは次のファイルを直接参照し、欠落時はエラーを返します。`tools/setup_models.py`は存在せず、コードによるモデル自動取得も行いません。
+モデルは Git に含めず、既存の承認済みファイルを `vision/models/` に配置します。現行コードは次のファイルを直接参照し、欠落時はエラーを返します。`tools/setup_models.py` は存在せず、コードによるモデル自動取得も行いません。
 
 | ファイル | 用途 | サイズ | SHA-256 |
 |---|---|---:|---|
@@ -64,7 +75,13 @@ python -m pip freeze
 | `face_recognition_sface_2021dec.onnx` | SFace 顔特徴量 | 38,696,353 bytes | `0BA9FBFA01B5270C96627C4EF784DA859931E02F04419C829E83484087C34E79` |
 | `yolo11n-pose.pt` | YOLO11 Pose | 6,255,593 bytes | `869E83FCDFFDC7371FA4E34CD8E51C838CC729571D1635E5141E3075E9319DC0` |
 
-LAN上の `scp` などで既存ファイルを転送し、Pi上で照合します。
+LAN 上の `scp` などで既存ファイルを転送し、Pi 上で一括照合します（存在・LFS ポインタ/HTML 混入・サイズ・SHA-256）。
+
+```sh
+python3 tools/verify_models.py
+```
+
+個別確認が必要な場合は `sha256sum` でも確認できます。
 
 ```sh
 sha256sum vision/models/face_detection_yunet_2023mar.onnx
@@ -72,7 +89,7 @@ sha256sum vision/models/face_recognition_sface_2021dec.onnx
 sha256sum vision/models/yolo11n-pose.pt
 ```
 
-ハッシュが一致しない場合は使用を止め、再転送元を確認してください。モデルをGitに追加しないでください。
+ハッシュが一致しない場合は使用を止め、再転送元を確認してください。モデルを Git に追加しないでください。
 
 ## 4. カメラを選び、プレビューする
 
@@ -114,7 +131,25 @@ python3 tools/check_vision.py vision/vision.py
 
 カメラの前に同意を得たテスト参加者が必要です。このコマンドはオフライン合成テストやCI用ではありません。
 
-## 6. 本体と画面なし運用の状況
+## 6. 顔認証・音声・本体の疎通と画面なし運用の状況
+
+隔離 DB を用いた顔認証ライフサイクル確認（本番 `body/data/people.json` を変更しない）：
+
+```sh
+python3 tools/face_live_test.py
+```
+
+音声（Azure Speech SDK）の疎通・単体・安全性・耐騒音試験は [setup-voice-azure-sdk.md](setup-voice-azure-sdk.md) を参照してください（`AZURE_SPEECH_KEY` はセッション限定で設定し、Git・ログ・チャットへ保存しません）。
+
+```sh
+# 詳細な手順・環境変数設定は docs/setup-voice-azure-sdk.md §4 を参照
+python3 -B tools/voice_live_test.py --mode p0-tts
+python3 -B tools/voice_live_test.py --mode p0-stt
+python3 -B tools/voice_live_test.py --mode cloak
+python3 -B tools/voice_live_test.py --mode home
+python3 -B tools/voice_live_test.py --mode safety
+python3 -B tools/voice_live_test.py --mode noise
+```
 
 本体の実行方法は次のとおりです。
 
@@ -123,7 +158,15 @@ python3 run.py
 python3 run.py --mode home
 ```
 
-現在は対話入力がキーボードで、両モードの実音声認識・音声案内は未実装です。したがって、画面・キーボードなしでの実利用はまだできません。実画像処理を使う切替も、担当者間で合意してから行ってください。mainのfake設定は維持します。
+現在は `body/config.py` の既定が `fake_vision` / `fake_voice` / `print` で、クロークモードの本番音声ループとキーボードフォールバック抑止（Issue #38）は未実装です。したがって、画面・キーボードなしでの実利用はまだできません。実画像処理・実音声への切替は担当者間で合意してから行ってください。
+
+### 導入時チェックリスト（Pi 5 初回疎通）
+
+- [ ] `cat /etc/os-release` / `uname -m` / `python3 --version` / `free -h` / `df -h` / `arecord -l` / `aplay -l` を記録
+- [ ] `~/hanger-venv` へ `body` / `vision` / `voice` の `requirements.txt` を導入し、`pip check`・import・`pip freeze` を記録
+- [ ] `python3 tools/verify_models.py` が全 3 モデル `OK`（exit 0）
+- [ ] カメラ撮影・`calibrate`・`once`・`tools/face_live_test.py` の結果を記録（同意済み被験者・隔離 DB）
+- [ ] `tools/voice_live_test.py` の各モード結果・所要時間（`VOICE_DIAGNOSTICS=1`）を記録（機構接続なし）
 
 ## 7. NCNNについて
 
