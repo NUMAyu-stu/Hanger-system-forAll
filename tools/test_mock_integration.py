@@ -35,7 +35,7 @@ class _RecordingPrintMachine(PrintMachine):
 
     def send(self, text):
         self.commands.append(text)
-        super().send(text)
+        return super().send(text)   # 結果（Ticket）を本体に返す。本体は受け付けられたかを見て案内する
 
 
 class MockIntegrationTests(unittest.TestCase):
@@ -262,7 +262,8 @@ class MockIntegrationTests(unittest.TestCase):
             fake_vc = type(
                 "CancelVoice",
                 (),
-                {"ask": staticmethod(lambda _p, choices: "S" if "S" in choices else "やめる")},
+                {"ask": staticmethod(lambda _p, choices: "S" if "S" in choices else "やめる"),
+                 "say": staticmethod(lambda _t: None)},   # #39 から本体は vc.say で案内する
             )()
             body_home.do_hang(config, fake_vc, mc)
         self.assertEqual(mc.commands, [])

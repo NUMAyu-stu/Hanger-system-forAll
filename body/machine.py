@@ -10,21 +10,28 @@
 #   PING         → つながっているかの確認。ESP32 は PONG を返す
 #   GET:3        → 3 番のハンガーを取り出す（クロークモード）
 #   PUT:3:42.5   → 3 番の幅を 42.5cm に合わせる（両方のモード）
-#   DROP:3       → 3 番のハンガーの服を落とす（家庭モード。DRY:3 への返事として送る）
+#   DROP:1       → 1 番のロック解除を依頼する（家庭モード。DRY:1 への返事）
+#   STATUS       → 円盤の準備状態を聞く（動かない）。返事は STATUS:… の 1 行
+#   SET:3        → 「円盤は今 3 番の位置にある」と申告する（動かない。人が目で確かめてから）
+#   INIT         → 円盤を 1 番へ戻して準備完了にする（動く。人が確かめてから。自動では送らない）
+#   STATUS / SET / INIT は PR #27 の提案（チームの合意前）。知らない古いスケッチは ERR:UNKNOWN を返すので、
+#   そのときは「準備確認の仕組みなし（UNSUPPORTED）」として、今までどおり命令を送る。
 #
 # ESP32 からの返事（1 行）
-#   PONG / OK:<受け取った命令> / ERR:<理由>...
+#   PONG / OK:<受け取った命令> / ERR:<理由>:<命令> / STATUS:<状態>
+#   send() は Ticket を返す。呼ぶ側は ticket.wait() で、OK / ERR / 返事なし などの結果を受け取れる。
 #
 # ESP32 から自分で送ってくる知らせ（1 行）
 #   DRY:3        → 3 番のハンガーの服が乾いた。on_event(行) に渡す（落とすかどうかは呼ぶ側が決める）
 #   WEIGHT:482.50:1.30:1:0 → 重さの様子（1 分ごと）。on_event(行) に渡す（表示は weight_report.py）
+#   STATUS:READY:1 など    → 円盤の状態。rack_status に覚え、on_event(行) にも渡す（表示は rack.py）
 #   それ以外の行（デバッグ表示・遅れて届いた OK など）は読み捨てる
 #
 # 送受信は別スレッドで行うので、通信待ちで入力が止まらない。
 # 命令を送っていない間も受信を続け、ESP32 からの知らせを受け取る。
 # Bluetooth は切れることがあるので、切れたら自動でつなぎ直す（何も送っていない間も retry_sec ごとに試す）。
 #   - つながったかどうかは PING に PONG が返るかで決める（返らなければ、つながっていない扱い）
-#   - 書き込めなかった命令 → つながってから送り直す（まだ届いていないので安全）
+#   - 接続ごとに命令を区別し、切断前の命令は破棄する。書き込み失敗時も自動再送しない
 #   - ただし、命令してから expire_sec より古くなった命令は送らずに捨てる（警告を出す）
 #   - 書き込めたが OK が来ない命令 → 送り直さない（届いていたら 2 回動いてしまうため）。警告だけ出す
 #   命令は 1 件ずつ順に送る（前の命令の OK を待ってから次を送る）
@@ -34,6 +41,82 @@ import threading
 import time
 
 EVENT_PREFIXES = ("DRY:", "WEIGHT:")
+
+# 円盤の状態（rack_status）のうち、ESP32 が STATUS で返すもの以外
+STATUS_UNKNOWN = "UNKNOWN"          # まだ分からない（つながっていない・返事がない）
+STATUS_UNSUPPORTED = "UNSUPPORTED"  # STATUS を知らない古いスケッチ（準備確認なしで今までどおり動かす）
+
+# ERR:<理由> を利用者向けの言葉に直す（docs/esp32-commands.md。PR #27 の提案を含む）
+ERR_TEXT = {
+    "NOT_READY": "ハンガーの準備ができていません（円盤の初期化前、点検中、異常のあとなど）",
+    "BUSY": "ほかの動作や点検の最中です",
+    "QUEUE_FULL": "命令がたまりすぎています。少し待ってからやり直してください",
+    "RANGE": "番号か幅が、受け付けられる範囲の外です",
+    "CALIBRATION_REQUIRED": "位置や幅の記録が分かりません。点検と位置の登録が必要です",
+    "STORAGE": "ESP32 の記録の保存に失敗しています",
+    "INIT_FAILED": "ESP32 の起動時の準備に失敗しています",
+    "UNSUPPORTED": "この番号のハンガーには、その動きの仕組みがありません",
+    "BAD": "命令の形が正しくありません",
+    "UNKNOWN": "ESP32 がこの命令を知りません",
+    "TOO_LONG": "命令が長すぎます",
+}
+
+
+def error_reason(reply):
+    """'ERR:NOT_READY:GET:2' → 'NOT_READY'、'ERR:TOO_LONG' → 'TOO_LONG'"""
+    if not reply.startswith("ERR:"):
+        return ""
+    return reply[4:].split(":", 1)[0]
+
+
+def explain_error(reply):
+    """ERR の返事を利用者向けの一文にする"""
+    reason = error_reason(reply)
+    return ERR_TEXT.get(reason, f"ESP32 がエラーを返しました（{reply}）")
+
+
+def is_unknown_command(reply):
+    """古いスケッチが知らない命令を断った返事か（今の main のスケッチは STATUS / INIT に ERR:BAD を返す）"""
+    return error_reason(reply) in ("UNKNOWN", "BAD")
+
+
+def reply_matcher(text):
+    """命令 text への返事に当たる行かどうかを決める関数を返す。ほかの命令への遅れた返事は当てない"""
+    def is_err(r):
+        return r.startswith("ERR:") and (r.endswith(":" + text) or r == "ERR:TOO_LONG")
+    if text == "STATUS":
+        return lambda r: r.startswith("STATUS:") or is_err(r)
+    return lambda r: r == f"OK:{text}" or is_err(r)
+
+
+class Ticket:
+    """送った命令 1 件の結果。wait() で受け取る
+
+    result の値:
+      "OK"                     ESP32 が受け付けた（動作完了ではない）
+      "ERR:<理由>:<命令>"      ESP32 が断った
+      "STATUS:<状態>"          STATUS への返事
+      "NO_REPLY"               書き込めたが返事がない（届いたか不明。送り直さない）
+      "DISCARDED"              送らずに捨てた（切断前の命令・期限切れ・書き込み失敗）
+    """
+
+    def __init__(self, text):
+        self.text = text
+        self.result = None
+        self._done = threading.Event()
+
+    def finish(self, result):
+        self.result = result
+        self._done.set()
+
+    def wait(self, timeout):
+        """結果を待つ。時間内に決まらなければ None"""
+        self._done.wait(timeout)
+        return self.result
+
+    @property
+    def ok(self):
+        return self.result == "OK" or (self.result or "").startswith("STATUS:")
 
 
 def open_machine(cfg):
@@ -58,13 +141,31 @@ def call_handler(handler, line):
 
 
 class PrintMachine:
-    """機械なしで開発するとき用。送る内容を表示するだけ"""
+    """機械なしで開発するとき用。送る内容を表示するだけ。どの命令も受け付けられたことにする
+
+    円盤は最初から準備完了（READY:1）のふりをする（誰の PC でもすぐ試せるように）。
+    SET / INIT を試すと、状態だけ ESP32 と同じように変わる。
+    """
+
+    reply_timeout = 1.0
 
     def __init__(self):
         self.on_event = None   # ESP32 からの知らせ（DRY:3 など）を受け取る関数
+        self.rack_status = "READY:1"
+        self.connected = True
 
     def send(self, text):
         log(f"送信（表示のみ） {text}")
+        t = Ticket(text)
+        if text == "STATUS":
+            t.finish("STATUS:" + self.rack_status)
+            return t
+        if text.startswith("SET:"):
+            self.rack_status = "INIT_REQUIRED:" + text[4:]
+        elif text == "INIT":
+            self.rack_status = "READY:1"
+        t.finish("OK")
+        return t
 
     def simulate(self, line):
         """ESP32 から知らせが来たことにする（機械なしで試すとき用）"""
@@ -90,34 +191,65 @@ class BtMachine:
         self.on_event = None   # ESP32 からの知らせ（DRY:3 など）を受け取る関数
         self.ser = None
         self.rx = b""
-        self.last_try = 0.0
+        self.last_try = float("-inf")
         self.quiet = False   # つながらない警告を出し済みなら True（同じ警告を繰り返さない）
         self.box = queue.Queue()
         self.stop = threading.Event()
+        self._session_lock = threading.Lock()
+        self._session = None  # PONG の後に接続ごとに異なる目印を発行する
+        self.rack_status = STATUS_UNKNOWN   # 円盤の状態（最後に受け取った STATUS:… の中身）
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
         self.box.put(("CONNECT", None))   # 起動時に一度つないでおく
 
     # ---- 呼ぶ側から使うもの ----
 
+    def session_token(self):
+        """接続をまたぐ操作を失効させるための目印。通信前は None。"""
+        with self._session_lock:
+            return None if self.stop.is_set() else self._session
+
+    @property
+    def connected(self):
+        return self.session_token() is not None
+
+    @property
+    def reply_timeout(self):
+        """ticket.wait() で待つ目安。前の命令の返事待ちを 1 件分見込む"""
+        return self.ack_timeout * 2 + 1.0
+
     def send(self, text):
-        """命令を待ち行列に入れるだけ（すぐ戻る）。入れた時刻も一緒に持つ（古い命令を捨てるため）"""
-        self.box.put(("SEND", (text, time.time())))
+        """現在の接続だけで有効な依頼。Ticket を返す。つながっていなければ送らずに None"""
+        session = self.session_token()
+        if session is None:
+            log(f"{text} を破棄しました。接続を確認してから操作し直してください")
+            return None
+        ticket = Ticket(text)
+        self.box.put(("SEND", (ticket, time.monotonic(), session)))
+        return ticket
 
     def simulate(self, line):
         """ESP32 から知らせが来たことにする（試験用）"""
         call_handler(self.on_event, line)
 
     def close(self):
-        self.box.put(("QUIT", None))
-        self.thread.join(timeout=self.ack_timeout + 2)
+        # QUIT より先に残件を無効化し、終了時にキューを実行し切らない。
         self.stop.set()
-        self.disconnect()
+        self.box.put(("QUIT", None))
+        self.thread.join(timeout=self.ack_timeout + 3)
+        if self.thread.is_alive():
+            log("通信スレッドの終了待ちです。新しい命令は送信しません")
 
     # ---- ここから下は送受信スレッドの中 ----
 
     def loop(self):
-        while True:
+        try:
+            self._run()
+        finally:
+            self.disconnect()
+
+    def _run(self):
+        while not self.stop.is_set():
             try:
                 kind, text = self.box.get(timeout=0.2)
             except queue.Empty:
@@ -133,45 +265,74 @@ class BtMachine:
     def idle(self):
         """送る命令がない間: 受信を続ける。切れていればときどきつなぎ直す"""
         if self.ser is None:
-            if time.time() - self.last_try >= self.retry_sec:
+            if time.monotonic() - self.last_try >= self.retry_sec:
                 self.connect()
             return
         self.read_once()
 
-    def deliver(self, text, queued_at):
-        waiting = False
-        while not self.stop.is_set():
-            age = time.time() - queued_at
-            if age > self.expire_sec:
-                log(f"{text} は {age:.0f} 秒前の命令なので、送らずに捨てます"
-                    "（つながらない間に古くなったため。必要ならもう一度操作してください）")
-                return
-            if self.ser is None and not self.connect():
-                if not waiting:
-                    log(f"{text} はつながってから送ります（{self.retry_sec:g} 秒ごとに試します）")
-                    waiting = True
-                self.stop.wait(self.retry_sec)
-                continue
-            try:
-                self.write_line(text)
-            except (self.serial.SerialException, OSError) as e:
-                log(f"送れませんでした（{e}）。つなぎ直します")
-                self.disconnect()
-                continue
-
-            reply = self.wait_reply(lambda r: r == f"OK:{text}" or r.startswith("ERR:"))
-            if reply is None:
-                log(f"{text} の返事がありません（届いたか不明なので送り直しません）")
-            elif reply.startswith("ERR:"):
-                log(f"{text} → ESP32 がエラーを返しました: {reply[4:]}")
-            else:
-                log(f"{text} → 受け付けられました")
+    def deliver(self, ticket, queued_at, session):
+        # 送受信スレッドだけが接続を開閉する。送るために再接続してはならない。
+        text = ticket.text
+        if session is None or session is not self.session_token() or self.ser is None:
+            log(f"前の接続で受けた {text} を破棄しました")
+            ticket.finish("DISCARDED")
+            return
+        if time.monotonic() - queued_at > self.expire_sec:
+            log(f"{text} を期限切れで破棄しました")
+            ticket.finish("DISCARDED")
+            return
+        try:
+            self.write_line(text)
+        except (self.serial.SerialException, OSError) as e:
+            log(f"{text} の書き込み失敗（{e}）。再送しません")
+            self.disconnect()
+            ticket.finish("DISCARDED")
             return
 
+        reply = self.wait_reply(reply_matcher(text))
+        if reply is None:
+            log(f"{text} の返信が不明です。再送せず、残りの命令も無効にします")
+            self.disconnect()
+            ticket.finish("NO_REPLY")
+        elif reply.startswith("ERR:"):
+            if text == "STATUS" and is_unknown_command(reply):
+                self.set_status(STATUS_UNSUPPORTED)
+            log(f"{text} → ESP32 が断りました: {explain_error(reply)}（{reply}）")
+            ticket.finish(reply)
+        elif reply.startswith("STATUS:"):
+            ticket.finish(reply)
+        else:
+            log(f"{text} → ESP32 で受け付けられました（動作完了は未確認）")
+            ticket.finish("OK")
+
+    def set_status(self, status):
+        """円盤の状態を覚え、呼ぶ側（表示）に STATUS:… の形で知らせる"""
+        self.rack_status = status
+        call_handler(self.on_event, "STATUS:" + status)
+
+    def ask_status(self):
+        """つないだ直後に円盤の状態を聞く（STATUS は円盤を動かさない）。送受信スレッドの中で呼ぶ"""
+        try:
+            self.write_line("STATUS")
+        except (self.serial.SerialException, OSError) as e:
+            log(f"STATUS を送れませんでした（{e}）")
+            self.disconnect()
+            return
+        reply = self.wait_reply(reply_matcher("STATUS"))
+        if reply is None:
+            log("STATUS の返事がありません。円盤の状態は不明のままです（status で聞き直せます）")
+        elif is_unknown_command(reply):
+            log("この ESP32 のスケッチは STATUS を知りません。準備の確認なしで、今までどおり命令を送ります")
+            self.set_status(STATUS_UNSUPPORTED)
+        elif reply.startswith("ERR:"):
+            log(f"STATUS → {explain_error(reply)}（{reply}）")
+
     def connect(self):
+        if self.stop.is_set():
+            return False
         if self.ser is not None:
             return True
-        self.last_try = time.time()
+        self.last_try = time.monotonic()
         if not self.quiet:
             log(f"{self.port_name} につないでいます…")
         try:
@@ -187,7 +348,9 @@ class BtMachine:
             return False
 
         self.rx = b""
-        time.sleep(0.5)   # つないだ直後は少し待つ
+        if self.stop.wait(0.5):
+            self.disconnect()
+            return False
         try:
             self.write_line("PING")
         except (self.serial.SerialException, OSError) as e:
@@ -203,11 +366,17 @@ class BtMachine:
                 self.quiet = True
             self.disconnect()
             return False
+        with self._session_lock:
+            self._session = object()
         log(f"{self.port_name} で ESP32 につながりました")
         self.quiet = False
-        return True
+        self.ask_status()   # 再接続のたびに聞き直す（ESP32 が再起動していれば状態が変わっているため）
+        return self.ser is not None
 
     def disconnect(self):
+        with self._session_lock:
+            self._session = None
+        self.rack_status = STATUS_UNKNOWN   # 切れている間に ESP32 が再起動するかもしれない
         if self.ser is not None:
             try:
                 self.ser.close()
@@ -218,13 +387,15 @@ class BtMachine:
 
     def write_line(self, text):
         # 受信バッファは消さない（ESP32 からの知らせ DRY:… が入っているかもしれないため）
-        self.ser.write((text + "\n").encode("ascii"))
+        data = (text + "\n").encode("ascii")
+        if self.stop.is_set() or self.ser.write(data) != len(data):
+            raise OSError("送信が中断されました")
         self.ser.flush()
 
     def wait_reply(self, wanted):
         """wanted(行) が True になる行が来るまで待つ。時間切れ・切断なら None"""
-        deadline = time.time() + self.ack_timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + self.ack_timeout
+        while not self.stop.is_set() and time.monotonic() < deadline:
             if self.ser is None:
                 return None
             line = self.read_once(wanted)
@@ -246,12 +417,19 @@ class BtMachine:
             line = raw.decode("ascii", "replace").strip()
             if not line:
                 continue
+            if line.startswith("STATUS:"):
+                # 返事として待っていても、知らせとして届いても、円盤の状態を覚える
+                self.set_status(line[len("STATUS:"):])
             if wanted is not None and wanted(line):
                 return line
-            self.other(line)
+            if not line.startswith("STATUS:"):
+                self.other(line)
         return None
 
     def other(self, line):
         """返事を待っていない行。ESP32 からの知らせなら呼ぶ側に渡し、それ以外は読み捨てる"""
+        if line.startswith("DRY:") and self.session_token() is None:
+            # PONG より前の通知では駆動しない。次回の有効な通知を待つ。
+            return
         if line.startswith(EVENT_PREFIXES):
             call_handler(self.on_event, line)
