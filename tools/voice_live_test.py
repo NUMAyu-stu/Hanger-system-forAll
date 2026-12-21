@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 VOICE_DIR = ROOT / "voice"
@@ -99,6 +100,43 @@ def _run_tts_bench() -> int:
     return 0
 
 
+_NAME_MAX_LEN = 20
+_NAME_TRIM_CHARS = "。、.,!！?？ 　"
+_NAME_PREFIXES = ("私の名前は", "わたしの名前は", "名前は", "私は", "わたしは", "僕は", "ぼくは")
+_NAME_SUFFIXES = (
+    "と申します",
+    "といいます",
+    "と言います",
+    "っていいます",
+    "って言います",
+    "です",
+    "でーす",
+    "さん",
+    "様",
+    "さま",
+)
+
+
+def _normalize_name(text: str) -> str:
+    """PR #44 body/cloak_voice.py と同等の名前抽出。抽出不能なら空文字。"""
+    t = unicodedata.normalize("NFKC", str(text)).strip(_NAME_TRIM_CHARS)
+    for prefix in _NAME_PREFIXES:
+        if t.startswith(prefix):
+            t = t[len(prefix):].strip(_NAME_TRIM_CHARS)
+            break
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _NAME_SUFFIXES:
+            if t.endswith(suffix) and len(t) > len(suffix):
+                t = t[: -len(suffix)].strip(_NAME_TRIM_CHARS)
+                changed = True
+    t = t.strip(_NAME_TRIM_CHARS)
+    if not t or t in _NAME_PREFIXES or t in _NAME_SUFFIXES or len(t) > _NAME_MAX_LEN:
+        return ""
+    return t
+
+
 def _name_confirmation() -> bool | None:
     for _ in range(3):
         name_result, _ = _timed(
@@ -109,7 +147,14 @@ def _name_confirmation() -> bool | None:
             _speak_timed("操作を中止しました。")
             return None
 
-        name = name_result["text"]
+        raw_name = str(name_result["text"])
+        name = _normalize_name(raw_name)
+        if not name:
+            print(f"名前抽出失敗（再聞き取り）: raw={raw_name}", flush=True)
+            _speak_timed("お名前を確認できませんでした。もう一度お願いします。")
+            continue
+        if name != raw_name:
+            print(f"名前正規化: {raw_name} -> {name}", flush=True)
         confirmation, _ = _timed(
             "名前の確認",
             lambda: listen(

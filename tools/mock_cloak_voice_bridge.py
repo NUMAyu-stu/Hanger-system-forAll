@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 from typing import Callable
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -20,6 +21,41 @@ from body.vision_client import Vision
 
 _MAIN_CHOICES = ["預けたい", "返して", "削除", "終わり", "キャンセル"]
 _CONFIRM_CHOICES = ["はい", "いいえ", "キャンセル"]
+_NAME_MAX_LEN = 20
+_NAME_TRIM_CHARS = "。、.,!！?？ 　"
+_NAME_PREFIXES = ("私の名前は", "わたしの名前は", "名前は", "私は", "わたしは", "僕は", "ぼくは")
+_NAME_SUFFIXES = (
+    "と申します",
+    "といいます",
+    "と言います",
+    "っていいます",
+    "って言います",
+    "です",
+    "でーす",
+    "さん",
+    "様",
+    "さま",
+)
+
+
+def _normalize_name(text: str) -> str:
+    """PR #44 body/cloak_voice.py と同等の名前抽出。抽出不能なら空文字。"""
+    t = unicodedata.normalize("NFKC", str(text)).strip(_NAME_TRIM_CHARS)
+    for prefix in _NAME_PREFIXES:
+        if t.startswith(prefix):
+            t = t[len(prefix):].strip(_NAME_TRIM_CHARS)
+            break
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _NAME_SUFFIXES:
+            if t.endswith(suffix) and len(t) > len(suffix):
+                t = t[: -len(suffix)].strip(_NAME_TRIM_CHARS)
+                changed = True
+    t = t.strip(_NAME_TRIM_CHARS)
+    if not t or t in _NAME_PREFIXES or t in _NAME_SUFFIXES or len(t) > _NAME_MAX_LEN:
+        return ""
+    return t
 
 
 def _load_voice_api(voice_path: Path):
@@ -68,7 +104,8 @@ def run_cloak_voice_turn(
             speak_fn("お預けを取り消しました。")
             return "canceled"
         name_res = listen_text_fn("お名前をお願いします。")
-        name = str(name_res.get("text") or "").strip() if name_res.get("ok") else ""
+        raw_name = str(name_res.get("text") or "").strip() if name_res.get("ok") else ""
+        name = _normalize_name(raw_name) if raw_name else ""
         if not name:
             speak_fn("お名前を確認できませんでした。中断します。")
             return "aborted"
@@ -90,7 +127,8 @@ def run_cloak_voice_turn(
 
     if choice == "削除":
         name_res = listen_text_fn("登録を削除するお名前をお願いします。")
-        name = str(name_res.get("text") or "").strip() if name_res.get("ok") else ""
+        raw_name = str(name_res.get("text") or "").strip() if name_res.get("ok") else ""
+        name = _normalize_name(raw_name) if raw_name else ""
         if not name:
             speak_fn("お名前を確認できませんでした。")
             return "aborted"

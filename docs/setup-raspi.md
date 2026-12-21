@@ -75,7 +75,17 @@ python -m pip freeze
 | `face_recognition_sface_2021dec.onnx` | SFace 顔特徴量 | 38,696,353 bytes | `0BA9FBFA01B5270C96627C4EF784DA859931E02F04419C829E83484087C34E79` |
 | `yolo11n-pose.pt` | YOLO11 Pose | 6,255,593 bytes | `869E83FCDFFDC7371FA4E34CD8E51C838CC729571D1635E5141E3075E9319DC0` |
 
-LAN 上の `scp` などで既存ファイルを転送し、Pi 上で一括照合します（存在・LFS ポインタ/HTML 混入・サイズ・SHA-256）。
+ネット接続がある場合は、公式 URL から一括取得した直後に `tools/verify_models.py` で存在・LFS ポインタ/HTML 混入・サイズ・SHA-256 を検証できます（オフライン環境では LAN 上の `scp` や USB で既存ファイルを転送して配置します）。
+
+```sh
+mkdir -p vision/models && \
+curl -fL "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" -o vision/models/face_detection_yunet_2023mar.onnx && \
+curl -fL "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx" -o vision/models/face_recognition_sface_2021dec.onnx && \
+curl -fL "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-pose.pt" -o vision/models/yolo11n-pose.pt && \
+python3 -B tools/verify_models.py
+```
+
+既にファイルが配置済みの場合の検証コマンド：
 
 ```sh
 python3 tools/verify_models.py

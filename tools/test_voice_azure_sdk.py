@@ -989,6 +989,26 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
             self.assertEqual(voice._parse_stt_response(mid_conf_res, free_text=True), ("テスト名", False))
             self.assertEqual(voice._parse_stt_response(very_low_conf_res, free_text=True), ("", False))
 
+    def test_name_normalization_strips_polite_wrappers_and_punctuation(self):
+        from tools import mock_cloak_voice_bridge, voice_live_test
+
+        cases = (
+            ("佐藤です。", "佐藤"),
+            ("鈴木。", "鈴木"),
+            ("私は田中と申します。", "田中"),
+            ("名前は、高橋さんです。", "高橋"),
+            ("山田様です。", "山田"),
+            ("です。", ""),
+            ("佐藤", "佐藤"),
+        )
+        for name, fn in (
+            ("voice_live_test", voice_live_test._normalize_name),
+            ("mock_cloak_voice_bridge", mock_cloak_voice_bridge._normalize_name),
+        ):
+            for raw, expected in cases:
+                with self.subTest(module=name, raw=raw):
+                    self.assertEqual(fn(raw), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
