@@ -4,7 +4,8 @@
     [string]$StartFrom = 'p0-tts',
     [string]$PhraseWeight = '1.0',
     [ValidateSet('0', '1')]
-    [string]$NoiseGuard = '1'
+    [string]$NoiseGuard = '1',
+    [string]$PythonPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,15 +13,57 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 
-$python = Join-Path $env:LOCALAPPDATA 'ModelHotelCloakV13\.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-    [Console]::Error.WriteLine(('Python environment not found: {0}' -f $python))
+function Resolve-PythonPath {
+    param([string]$ExplicitPath)
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (Test-Path -LiteralPath $ExplicitPath -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $ExplicitPath).Path
+        }
+        [Console]::Error.WriteLine(('Specified Python executable not found: {0}' -f $ExplicitPath))
+        return $null
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:VOICE_PYTHON)) {
+        if (Test-Path -LiteralPath $env:VOICE_PYTHON -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $env:VOICE_PYTHON).Path
+        }
+        [Console]::Error.WriteLine(('VOICE_PYTHON executable not found: {0}' -f $env:VOICE_PYTHON))
+        return $null
+    }
+
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:VIRTUAL_ENV)) {
+        $candidates += (Join-Path $env:VIRTUAL_ENV 'Scripts\python.exe')
+    }
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $candidates += (Join-Path $repoRoot '.venv\Scripts\python.exe')
+
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    foreach ($cmdName in @('python', 'py')) {
+        $cmd = Get-Command $cmdName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
+            return $cmd.Source
+        }
+    }
+
+    return $null
+}
+
+$python = Resolve-PythonPath -ExplicitPath $PythonPath
+if ([string]::IsNullOrWhiteSpace($python)) {
+    [Console]::Error.WriteLine('Python executable not found. Activate a venv, pass -PythonPath, or set VOICE_PYTHON, then run: python -m pip install -r voice\requirements.txt')
     exit 2
 }
 
 & $python -c "import azure.cognitiveservices.speech"
 if ($LASTEXITCODE -ne 0) {
-    [Console]::Error.WriteLine('azure-cognitiveservices-speech is not installed in the Python environment.')
+    [Console]::Error.WriteLine(('azure-cognitiveservices-speech is not installed in {0}. Run: "{0}" -m pip install -r voice\requirements.txt' -f $python))
     exit 2
 }
 
@@ -108,28 +151,28 @@ try {
     $steps = @(
         @{
             Mode = 'p0-tts'
-            Title = '1/6 [p0-tts] 日本語音声合成 単体確認'
+            Title = '1/7 [p0-tts] 日本語音声合成 単体確認'
             Instruction = '発話不要です。スピーカーから日本語案内が途切れず最後まで聞こえるか確認してください。'
         },
         @{
             Mode = 'p0-stt'
-            Title = '2/6 [p0-stt] 日本語音声認識 単体確認'
+            Title = '2/7 [p0-stt] 日本語音声認識 単体確認'
             Instruction = '「テスト発話をどうぞ。」の再生後に「【発話タイミング】」が出たら、「テストです」または「預けたい」と発話してください。'
         },
         @{
             Mode = 'tts-bench'
-            Title = '3/6 [tts-bench] 連続5回TTS再生（初回 vs 2〜5回目）'
+            Title = '3/7 [tts-bench] 連続5回TTS再生（初回 vs 2〜5回目）'
             Instruction = '発話不要です。5文連続再生を聞き、初回と2〜5回目平均の所要時間を確認してください。'
         },
         @{
             Mode = 'cloak'
-            Title = '4/6 [cloak] クローク対話（預入/返却/名前訂正/取消）'
+            Title = '4/7 [cloak] クローク対話（預入/返却/名前訂正/取消）'
             Instruction = '案内後の【発話タイミング】ごとに、例: ①「預けたい」→②「はい」→③名前→④「いいえ」(訂正)または「はい」と発話してください。'
         },
         @{
             Mode = 'home'
-            Title = '5/6 [home] 家庭モード対話（実機駆動なし）'
-            Instruction = '【発話タイミング】ごとに、①「掛ける」→②「エスサイズ」または「エムサイズ」→③「動かしてください」（または「やめる」）と発話してください。'
+            Title = '5/7 [home] 家庭モード対話（実機駆動なし）'
+            Instruction = '【発話タイミング】ごとに、①「掛ける」（または「服を掛けたいです」）→②「エスサイズ」または「エムサイズ」→③「動かしてください」（または「やめる」）と発話してください。'
         },
         @{
             Mode = 'safety'
