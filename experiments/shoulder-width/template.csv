@@ -1,0 +1,1 @@
+recorded_at,session_id,subject_initials,subject_role,garment_type,garment_id,trial,condition,actual_shoulder_cm,estimated_shoulder_cm,flat_garment_shoulder_cm,position_offset_cm,angle_deg,calibration_subject_initials,calibration_factor,success,failure_reason,excluded,exclusion_reason,notes
