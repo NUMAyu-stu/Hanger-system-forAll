@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 VOICE_DIR = ROOT / "voice"
@@ -99,6 +100,43 @@ def _run_tts_bench() -> int:
     return 0
 
 
+_NAME_MAX_LEN = 20
+_NAME_TRIM_CHARS = "。、.,!！?？ 　"
+_NAME_PREFIXES = ("私の名前は", "わたしの名前は", "名前は", "私は", "わたしは", "僕は", "ぼくは")
+_NAME_SUFFIXES = (
+    "と申します",
+    "といいます",
+    "と言います",
+    "っていいます",
+    "って言います",
+    "です",
+    "でーす",
+    "さん",
+    "様",
+    "さま",
+)
+
+
+def _normalize_name(text: str) -> str:
+    """PR #44 body/cloak_voice.py と同等の名前抽出。抽出不能なら空文字。"""
+    t = unicodedata.normalize("NFKC", str(text)).strip(_NAME_TRIM_CHARS)
+    for prefix in _NAME_PREFIXES:
+        if t.startswith(prefix):
+            t = t[len(prefix):].strip(_NAME_TRIM_CHARS)
+            break
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _NAME_SUFFIXES:
+            if t.endswith(suffix) and len(t) > len(suffix):
+                t = t[: -len(suffix)].strip(_NAME_TRIM_CHARS)
+                changed = True
+    t = t.strip(_NAME_TRIM_CHARS)
+    if not t or t in _NAME_PREFIXES or t in _NAME_SUFFIXES or len(t) > _NAME_MAX_LEN:
+        return ""
+    return t
+
+
 def _name_confirmation() -> bool | None:
     for _ in range(3):
         name_result, _ = _timed(
@@ -109,7 +147,14 @@ def _name_confirmation() -> bool | None:
             _speak_timed("操作を中止しました。")
             return None
 
-        name = name_result["text"]
+        raw_name = str(name_result["text"])
+        name = _normalize_name(raw_name)
+        if not name:
+            print(f"名前抽出失敗（再聞き取り）: raw={raw_name}", flush=True)
+            _speak_timed("お名前を確認できませんでした。もう一度お願いします。")
+            continue
+        if name != raw_name:
+            print(f"名前正規化: {raw_name} -> {name}", flush=True)
         confirmation, _ = _timed(
             "名前の確認",
             lambda: listen(
@@ -208,7 +253,7 @@ def _run_home_mode() -> int:
     confirm, _ = _timed(
         "家庭モード動作前確認",
         lambda: listen(
-            f"{size}サイズですね。ハンガーから手を離して「動かして」と言ってください。",
+            f"{size}サイズです。手を離して「動かして」と言ってください。",
             ["動かして", "やめる"],
         ),
     )
@@ -225,16 +270,16 @@ def _run_safety_mode() -> int:
     print("安全性試験: 否定（「動かさない」等）・曖昧（「たぶんM」等）・無音・復帰確認を発話してください。", flush=True)
     timeout_limit = float(os.environ.get("VOICE_TIMEOUT_SEC", "15"))
     cases = (
-        ("否定/曖昧サイズ試験（「Sじゃない」「たぶんM」等を話してください）", ["S", "M", "L", "やめる"]),
-        ("否定確認試験（「動かさない」「やめて、動かして」等を話してください）", ["動かして", "やめる"]),
-        ("無音試験（何も話さず待機してください）", ["はい", "いいえ", "キャンセル"]),
+        ("否定/曖昧サイズ試験（例:「Sじゃない」「たぶんM」）", "サイズをどうぞ。", ["S", "M", "L", "やめる"]),
+        ("否定確認試験（例:「動かさない」「やめて、動かして」）", "動かしますか？", ["動かして", "やめる"]),
+        ("無音試験（何も話さず待機）", "無音試験です。話さずお待ちください。", ["はい", "いいえ", "キャンセル"]),
     )
-    for prompt, choices in cases:
-        result, elapsed = _timed(prompt, lambda p=prompt, c=choices: listen(p, c))
+    for label, prompt, choices in cases:
+        result, elapsed = _timed(label, lambda p=prompt, c=choices: listen(p, c))
         if result.get("ok") and result.get("choice") not in ("やめる", "いいえ", "キャンセル"):
             print(f"警告: 想定外の一致が発生しました: {result}", flush=True)
             return 1
-        if "無音試験" in prompt:
+        if "無音試験" in label:
             if elapsed <= timeout_limit:
                 print(f"15秒制約確認: PASS ({elapsed:.2f}秒 <= {timeout_limit:.2f}秒)", flush=True)
             else:

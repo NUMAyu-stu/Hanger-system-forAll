@@ -574,7 +574,9 @@ class _Runtime:
     def ensure_pose(self) -> None:
         if self.pose is None:
             if not _POSE_MODEL.is_file():
-                raise FileNotFoundError(f"モデル未配置: {_POSE_MODEL.name}; tools/setup_models.py を実行")
+                raise FileNotFoundError(
+                    f"モデル未配置: {_POSE_MODEL.name}; docs/setup-raspi.md に従い配置し python tools/verify_models.py で確認してください"
+                )
             from ultralytics import YOLO
             self.pose = YOLO(str(_POSE_MODEL), task="pose")
 
