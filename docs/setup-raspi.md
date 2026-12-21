@@ -2,7 +2,7 @@
 
 この手順は、現行コードと依存ファイルをもとにした準備手順です。Raspberry Pi 5、カメラ、マイク、スピーカー上ではまだ検証していません。Windows の `.venv` やライブラリをそのまま Pi にコピーしないでください。
 
-現在の `body/config.py` は `fake_vision`、`fake_voice`、`print` を使います。音声バックエンド（`voice/voice.py`、Azure Speech SDK）と本体側の音声入口（`body/voice_client.py` の `ask` / `ask_text` / `say`）は実装済みですが、クローク本体の本番音声ループ・キーボードフォールバック抑止（Issue #38）および Pi 実機検証は未完了です。実機切替や機構接続は、担当者と安全条件を確認してから行ってください。
+現在の `body/config.py` は `fake_vision`、`fake_voice`、`print` を使います。音声バックエンド（`voice/voice.py`、Azure Speech SDK）と本体側の音声入口（`body/voice_client.py` の `ask` / `ask_text` / `say`）は実装済みです。クロークモードの声の操作（`body/cloak_voice.py`、`CLOAK_INPUT = "voice"`。Issue #38）と、本番（`--env live`）でキーボード入力・仮の部品を使わない仕組み（Issue #31。[profiles.md](profiles.md)）もコードはできています。Pi 実機での検証は未完了です。実機切替や機構接続は、担当者と安全条件を確認してから行ってください。
 
 この手順の対象は Pi 側の画像・音声環境（同一プロセスで動かす共通 venv `~/hanger-venv`）です。ESP32 を含む全体統合・機構確認は Issue #15 の担当者と連携して進めます。
 
@@ -143,7 +143,7 @@ python3 tools/check_vision.py vision/vision.py
 
 ## 6. 顔認証・音声・本体の疎通と画面なし運用の状況
 
-隔離 DB を用いた顔認証ライフサイクル確認（本番 `body/data/people.json` を変更しない）：
+隔離 DB を用いた顔認証ライフサイクル確認（本番の登録データ `~/.local/state/hanger-system/live/people.json` を変更しない。登録データの場所は [profiles.md](profiles.md)）：
 
 ```sh
 python3 tools/face_live_test.py
@@ -164,11 +164,31 @@ python3 -B tools/voice_live_test.py --mode noise
 本体の実行方法は次のとおりです。
 
 ```sh
-python3 run.py
-python3 run.py --mode home
+python3 run.py                  # 開発（dev）。クロークモードをキーボードのコマンドで
+python3 run.py --voice          # クロークモードを声で（その場だけ。body/config.py の CLOAK_INPUT でも切り替えられる）
+python3 run.py --mode home      # 家庭モード
 ```
 
-現在は `body/config.py` の既定が `fake_vision` / `fake_voice` / `print` で、クロークモードの本番音声ループとキーボードフォールバック抑止（Issue #38）は未実装です。したがって、画面・キーボードなしでの実利用はまだできません。実画像処理・実音声への切替は担当者間で合意してから行ってください。
+### 本番（live）で動かすとき
+
+環境を `live` にします（`--env live` か、環境変数 `HANGER_ENV=live`）。くわしくは [profiles.md](profiles.md) です。
+
+```sh
+HANGER_ENV=live python3 run.py              # クロークモード（CLOAK_INPUT = "voice" にしておく）
+HANGER_ENV=live python3 run.py --voice      # CLOAK_INPUT が keyboard のままなら、--voice を付ける
+HANGER_ENV=live python3 run.py --mode home  # 家庭モード
+```
+
+- `live` は、次の条件がそろわないと理由を表示して起動しません（終了コード 2）。機械にも登録データにも触りません
+  - `MACHINE_MODE = "bt"`（ESP32 につなぐ）
+  - `VOICE_FILE` が本物（`voice/voice.py`）
+  - `VISION_FILE` が本物（クロークモードと、家庭モードで幅をカメラで決められる設定のとき）
+  - クロークモードは声の操作（`CLOAK_INPUT = "voice"` か `--voice`）
+- `live` では、音声がだめなときのキーボード入力と、機械なしで試すための「乾いた」は使えません
+- 登録データは `~/.local/state/hanger-system/live/people.json` です（リポジトリの外）。前の保存先 `body/data/people.json` に登録がある場合は、[profiles.md](profiles.md) の「前の保存先からの引き継ぎ」で写してから起動します（写していないと `live` は止まります）
+- `body/config.py` の切り替え（`MACHINE_MODE` / `VOICE_FILE` / `VISION_FILE` / `CLOAK_INPUT`）は Pi の上だけで行い、コミットしません
+
+既定の `body/config.py` は `fake_vision` / `fake_voice` / `print` / クロークモードはキーボードです（誰の PC でも動くようにするため）。画面・キーボードなしでの実利用は、Pi 実機ではまだ確かめていません。実画像処理・実音声への切替は担当者間で合意してから行ってください。
 
 ### 導入時チェックリスト（Pi 5 初回疎通）
 
@@ -177,6 +197,8 @@ python3 run.py --mode home
 - [ ] `python3 tools/verify_models.py` が全 3 モデル `OK`（exit 0）
 - [ ] カメラ撮影・`calibrate`・`once`・`tools/face_live_test.py` の結果を記録（同意済み被験者・隔離 DB）
 - [ ] `tools/voice_live_test.py` の各モード結果・所要時間（`VOICE_DIAGNOSTICS=1`）を記録（機構接続なし）
+- [ ] 登録データの場所を確かめる（`python3 run.py` の最初の行）。前の `body/data/people.json` があれば引き継ぐ（[profiles.md](profiles.md)）
+- [ ] `HANGER_ENV=live python3 run.py` で、足りない設定が理由つきで表示されて止まることを確かめる（機構接続なし）
 
 ## 7. NCNNについて
 
