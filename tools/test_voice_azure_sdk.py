@@ -815,6 +815,200 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
         self.assertEqual(voice._match_choice("はいはい", ["はい", "いいえ"]), "はい")
         self.assertIsNone(voice._match_choice("いいえ" * 5, ["はい", "いいえ"]))
 
+    def test_ready_beep_is_disabled_by_default(self):
+        beeps = []
+        fake_winsound = SimpleNamespace(Beep=lambda freq, dur: beeps.append((freq, dur)))
+        env = {
+            "AZURE_SPEECH_KEY": "k",
+            "AZURE_SPEECH_REGION": "japaneast",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.dict(sys.modules, {"winsound": fake_winsound}),
+            patch.object(voice, "_get_worker"),
+            patch.object(voice, "_speak"),
+            patch.object(voice, "_recognize_mic", return_value=("はい", False)),
+        ):
+            res = voice.listen("確認", ["はい", "いいえ"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(beeps, [])
+
+    def test_retry_skips_when_under_five_seconds_and_runs_when_sufficient(self):
+        def run_with_elapsed(elapsed_after_first: float) -> list[str]:
+            speak_calls = []
+            clock = {"now": 100.0}
+
+            def fake_speak(text, _deadline):
+                speak_calls.append(text)
+
+            def fake_rec(_deadline, phrases=None):
+                clock["now"] = 100.0 + elapsed_after_first
+                return "", False
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "AZURE_SPEECH_KEY": "k",
+                        "AZURE_SPEECH_REGION": "japaneast",
+                        "VOICE_TIMEOUT_SEC": "15",
+                        "VOICE_READY_BEEP": "0",
+                    },
+                ),
+                patch.object(voice, "_get_worker"),
+                patch.object(voice, "_speak", side_effect=fake_speak),
+                patch.object(voice, "_recognize_mic", side_effect=fake_rec),
+                patch.object(voice.time, "monotonic", side_effect=lambda: clock["now"]),
+            ):
+                res = voice.listen("選んでください", ["はい", "いいえ"])
+            self.assertFalse(res["ok"])
+            return speak_calls
+
+        # Deadline = 114.65s; 10.65s elapsed leaves 4.0s (< 5.0s) -> skip retry
+        self.assertEqual(run_with_elapsed(10.65), ["選んでください"])
+        # 8.65s elapsed leaves 6.0s (>= 5.0s) -> run retry prompt
+        self.assertEqual(run_with_elapsed(8.65), ["選んでください", voice._RETRY_PROMPT])
+
+    def test_stt_recognition_started_progress_waits_for_session_started_event(self):
+        events = []
+
+        class EventFakeSdk:
+            class PhraseListGrammar:
+                @staticmethod
+                def from_recognizer(_rec):
+                    return SimpleNamespace(
+                        clear=lambda: None,
+                        addPhrase=lambda _p: None,
+                        setWeight=lambda _w: None,
+                    )
+
+            class ResultReason:
+                RecognizedSpeech = "recognized"
+                NoMatch = "no_match"
+                Canceled = "canceled"
+
+            class PropertyId:
+                SpeechServiceResponse_JsonResult = "json-result"
+
+            class SpeechRecognizer:
+                def __init__(self, speech_config, audio_config):
+                    self.handlers = []
+                    self.session_started = SimpleNamespace(connect=self.handlers.append)
+
+                def recognize_once_async(self):
+                    events.append("recognize_called")
+                    for handler in self.handlers:
+                        handler(None)
+                        handler(None)  # duplicate fire must emit progress only once
+                    return SimpleNamespace(
+                        get=lambda: SimpleNamespace(
+                            reason="recognized",
+                            text="掛ける",
+                            duration=5_000_000,
+                            properties={},
+                        )
+                    )
+
+            audio = SimpleNamespace(
+                AudioConfig=lambda **kwargs: SimpleNamespace(**kwargs),
+            )
+
+        def progress(stage, _seconds):
+            events.append(stage)
+
+        with patch.dict(
+            os.environ,
+            {"AZURE_SPEECH_KEY": "k", "AZURE_SPEECH_REGION": "japaneast"},
+        ):
+            holder = azure_sdk_worker._PersistentRecognizer()
+            res = azure_sdk_worker._recognize_mic(
+                ["掛ける"],
+                1.0,
+                speechsdk=EventFakeSdk,
+                speech_config=SimpleNamespace(),
+                recognizer_holder=holder,
+                progress=progress,
+            )
+
+        self.assertEqual(res["status"], "recognized")
+        self.assertEqual(
+            events,
+            ["stt_recognizer_init", "recognize_called", "stt_recognition_started", "stt_recognition_completed"],
+        )
+
+    def test_cloak_and_home_width_aliases_accept_natural_phrases_and_reject_negations(self):
+        accepted = (
+            ("お預けしたい", ["預けたい", "返して", "キャンセル"], "預けたい"),
+            ("返してください", ["預けたい", "返して", "キャンセル"], "返して"),
+            ("顔でお願いします", ["顔", "名前", "キャンセル"], "顔"),
+            ("名前で", ["顔", "名前", "キャンセル"], "名前"),
+            ("サイズでお願いします", ["サイズ", "センチ", "登録した人", "カメラ", "やめる"], "サイズ"),
+            ("カメラで", ["サイズ", "センチ", "登録した人", "カメラ", "やめる"], "カメラ"),
+        )
+        for text, choices, expected in accepted:
+            with self.subTest(accepted=text):
+                self.assertEqual(voice._match_choice(text, choices), expected)
+
+        rejected = (
+            ("預けない", ["預けたい", "返して", "キャンセル"]),
+            ("返さない", ["預けたい", "返して", "キャンセル"]),
+            ("顔か名前", ["顔", "名前", "キャンセル"]),
+            ("サイズじゃない", ["サイズ", "センチ", "登録した人", "カメラ", "やめる"]),
+        )
+        for text, choices in rejected:
+            with self.subTest(rejected=text):
+                self.assertIsNone(voice._match_choice(text, choices))
+
+    def test_free_text_uses_lower_confidence_threshold_while_choices_stay_strict(self):
+        mid_conf_res = {
+            "status": "recognized",
+            "text": "テスト名",
+            "truncated_suspected": False,
+            "confidence": 0.49,
+            "snr": 0.0,
+        }
+        very_low_conf_res = {
+            "status": "recognized",
+            "text": "テスト名",
+            "truncated_suspected": False,
+            "confidence": 0.35,
+            "snr": 0.0,
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "VOICE_NOISE_GUARD": "1",
+                    "VOICE_MIN_CONFIDENCE": "0.60",
+                    "VOICE_TEXT_MIN_CONFIDENCE": "0.40",
+                },
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(voice._parse_stt_response(mid_conf_res, free_text=False), ("", False))
+            self.assertEqual(voice._parse_stt_response(mid_conf_res, free_text=True), ("テスト名", False))
+            self.assertEqual(voice._parse_stt_response(very_low_conf_res, free_text=True), ("", False))
+
+    def test_name_normalization_strips_polite_wrappers_and_punctuation(self):
+        from tools import mock_cloak_voice_bridge, voice_live_test
+
+        cases = (
+            ("佐藤です。", "佐藤"),
+            ("鈴木。", "鈴木"),
+            ("私は田中と申します。", "田中"),
+            ("名前は、高橋さんです。", "高橋"),
+            ("山田様です。", "山田"),
+            ("です。", ""),
+            ("佐藤", "佐藤"),
+        )
+        for name, fn in (
+            ("voice_live_test", voice_live_test._normalize_name),
+            ("mock_cloak_voice_bridge", mock_cloak_voice_bridge._normalize_name),
+        ):
+            for raw, expected in cases:
+                with self.subTest(module=name, raw=raw):
+                    self.assertEqual(fn(raw), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -125,6 +125,18 @@ class Methods(unittest.TestCase):
             home_width.by_person(c, Vc([]), {})
         self.assertNotIn("鈴木", offered[0])
 
+    def test_broken_store_is_read_once(self):
+        # 登録データが壊れているとき、読むたびに .broken の写しを作らない（レビューの細かい点）
+        self.data.write_text("{broken", encoding="utf-8")
+        c = cfg(DATA_FILE=self.data)
+        cache = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3):
+                self.assertIsNone(home_width.by_person(c, ScriptedVoice([]), cache))
+        copies = list(self.data.parent.glob(self.data.name + ".broken-*"))
+        self.assertEqual(len(copies), 1)
+        self.assertIn("store_error", cache)
+
     def test_camera(self):
         fake_vision = Path(self._tmp.name) / "vision_stub.py"
         fake_vision.write_text(

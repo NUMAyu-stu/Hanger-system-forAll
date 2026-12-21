@@ -38,10 +38,17 @@ class ProfileTestBase(unittest.TestCase):
         self._env.start()
         os.environ.pop("HANGER_DATA_DIR", None)
         os.environ.pop("HANGER_ENV", None)
+        # 前の保存先（body/data/people.json）は一時フォルダの場所に差し替える。
+        # 本物のリポジトリにそのファイルがある PC でも、試験の結果が変わらないように
+        self.legacy = self.state / "old-repo" / "body" / "data" / "people.json"
+        self._legacy = patch.object(profile, "legacy_data_file", lambda: self.legacy)
+        self._legacy.start()
         self._saved = {k: getattr(config, k) for k in
-                       ("PROFILE", "DATA_FILE", "MACHINE_MODE", "VISION_FILE", "VOICE_FILE", "CLOAK_INPUT")}
+                       ("PROFILE", "DATA_FILE", "MACHINE_MODE", "VISION_FILE", "VOICE_FILE", "CLOAK_INPUT",
+                        "HOME_WIDTH_METHOD", "HOME_WIDTH_METHODS")}
 
     def tearDown(self):
+        self._legacy.stop()
         for k, v in self._saved.items():
             setattr(config, k, v)
         self._env.stop()
@@ -162,7 +169,26 @@ class Condition3StartupCheck(ProfileTestBase):
         self.assertEqual(self.cloak_calls(["--mode", "cloak"]), [True])
 
     def test_live_home_with_real_parts_is_allowed(self):
-        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py")
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py")
+        self.assertEqual(profile.check("home"), [])
+
+    def test_live_home_camera_with_fake_vision_is_refused(self):
+        # 家庭モードでも、幅をカメラで決められる設定なら、仮の画像処理では起動しない（レビュー 5）
+        for method in (None, "camera"):
+            with self.subTest(method=method):
+                self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                         HOME_WIDTH_METHOD=method)
+                self.assertTrue(any("カメラ" in p for p in profile.check("home")))
+
+    def test_live_home_without_camera_allows_fake_vision(self):
+        for method in ("size", "cm", "person"):
+            with self.subTest(method=method):
+                self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                         HOME_WIDTH_METHOD=method)
+                self.assertEqual(profile.check("home"), [])
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 HOME_WIDTH_METHOD=None, HOME_WIDTH_METHODS=("size", "cm"))
         self.assertEqual(profile.check("home"), [])
 
     def test_live_data_inside_repo_is_refused(self):
@@ -189,6 +215,50 @@ class Condition3StartupCheck(ProfileTestBase):
         self.use("dev")
         self.assertEqual(profile.check("cloak"), [])
         self.assertEqual(profile.check("home"), [])
+
+
+class LegacyDataMigration(ProfileTestBase):
+    """前の保存先（body/data/people.json）の登録データが引き継がれていないとき（レビュー 6）
+
+    本物のリポジトリの body/data は使わない。前の保存先を一時フォルダのファイルに差し替える。
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('{"people": []}', encoding="utf-8")
+
+    def live_ready(self):
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py")
+
+    def test_dev_warns_and_starts(self):
+        self.use("dev")
+        self.assertTrue(profile.needs_migration())
+        self.assertEqual(profile.check("home"), [])
+        self.assertTrue(any("前の保存先" in line for line in profile.migration_notice()))
+        out = io.StringIO()
+        from body import main as main_module
+        with patch.object(main_module.machine, "open_machine"), \
+                patch.object(main_module, "run_home"), contextlib.redirect_stdout(out):
+            main_module.main(["--mode", "home"])
+        self.assertIn("注意: 前の保存先", out.getvalue())
+        self.assertTrue(self.legacy.exists())                     # 勝手に移さない
+        self.assertFalse(Path(config.DATA_FILE).exists())
+
+    def test_live_refuses_until_migrated(self):
+        self.live_ready()
+        self.assertTrue(any("前の保存先" in p for p in profile.check("home")))
+        self.assertEqual(profile.check("rack"), [])               # 点検モードには関係しない
+        Path(config.DATA_FILE).parent.mkdir(parents=True, exist_ok=True)
+        Path(config.DATA_FILE).write_text('{"people": []}', encoding="utf-8")
+        self.assertFalse(profile.needs_migration())
+        self.assertFalse(any("前の保存先" in p for p in profile.check("home")))
+
+    def test_no_legacy_file_no_notice(self):
+        self.legacy.unlink()
+        self.use("dev")
+        self.assertEqual(profile.migration_notice(), [])
 
 
 class Condition2LiveDataUnchanged(ProfileTestBase):
