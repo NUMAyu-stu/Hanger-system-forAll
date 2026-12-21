@@ -63,12 +63,36 @@ def check(mode):
             problems.append("live では ESP32 につなぎます。MACHINE_MODE は \"bt\" にしてください")
         if mode in ("cloak", "home") and Path(config.VOICE_FILE).name == "fake_voice.py":
             problems.append("live で仮の音声（tools/fake_voice.py）は使えません。VOICE_FILE を本物にしてください")
+        if mode in ("cloak", "home") and needs_migration():
+            # 本番で空のデータから始めると、登録済みの人のハンガーを別の人に割り当ててしまうので止める
+            problems.append(f"前の保存先 {legacy_data_file()} に登録データがあるのに、live の保存先にありません。"
+                            "引き継いでから起動してください（docs/profiles.md の「前の保存先からの引き継ぎ」）")
         if mode == "cloak":
             if Path(config.VISION_FILE).name == "fake_vision.py":
                 problems.append("live で仮の画像処理（tools/fake_vision.py）は使えません。VISION_FILE を本物にしてください")
             problems.append("クロークモードはまだキーボードでコマンドを入力するので、live では使えません"
                             "（音声で操作できるようになる #38 まで）")
     return problems
+
+
+def legacy_data_file():
+    """前の保存先（リポジトリの中の body/data/people.json）"""
+    return config.REPO / "body" / "data" / "people.json"
+
+
+def needs_migration():
+    """前の保存先に登録データがあり、今の環境の保存先にまだない（引き継がれていない）か"""
+    legacy, current = legacy_data_file(), Path(config.DATA_FILE)
+    return legacy.exists() and not current.exists() and not same_place(legacy, current)
+
+
+def migration_notice():
+    """引き継ぎの案内（画面に出す行）。必要なければ空"""
+    if not needs_migration():
+        return []
+    return [f"前の保存先 {legacy_data_file()} に登録データがあります。今の保存先 {config.DATA_FILE} にはまだありません。",
+            "今までの登録を使うなら、プログラムを止めてから、前のファイルを今の保存先へ写してください"
+            "（自動では移しません。移し方は docs/profiles.md の「前の保存先からの引き継ぎ」）。"]
 
 
 def describe():
