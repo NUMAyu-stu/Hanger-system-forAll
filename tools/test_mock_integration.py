@@ -233,7 +233,8 @@ class MockIntegrationTests(unittest.TestCase):
         ):
             body_home.run_home(config, mc)
 
-        self.assertEqual(mc.commands, ["ZERO:1", "PUT:1:42.0", "DROP:1"])
+        # ゼロ戻しのあとは、動き終わるまで STATUS を聞き直す（home_cycle.wait_done）。動かす命令だけを比べる
+        self.assertEqual([c for c in mc.commands if c != "STATUS"], ["ZERO:1", "PUT:1:42.0", "DROP:1"])
 
     def test_home_mode_cancel_and_negation_emit_no_put_command(self):
         mc = _RecordingPrintMachine()

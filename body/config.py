@@ -110,6 +110,8 @@ HOME_CONFIRM_WORD = "動かして"
 HOME_RECONNECT = "resume"
 HOME_ZERO_WAIT_SEC = 30.0   # 幅をゼロに戻す命令のあと、動き終わる（STATUS が READY になる）のを待つ秒数
 HOME_DROP_WAIT_SEC = 30.0   # 落とす命令のあと、落とし終わる（STATUS が READY に戻る）のを待つ秒数。過ぎたら自動でゼロに戻さない
+HOME_MOTION_SETTLE_SEC = 3.0  # 動いている状態（MOVING）を一度も見ないまま READY が続くとき、動き終わったとみなすまでの秒数
+HOME_REPLY_WAIT_SEC = 60.0    # ZERO / DROP の返事を待つ最大の秒数（ほかの命令が先に並んでいる分も含む）
 
 
 # ---- 機械（ラズパイ ─Bluetooth Classic─ ESP32）----

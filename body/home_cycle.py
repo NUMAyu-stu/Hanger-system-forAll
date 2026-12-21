@@ -45,7 +45,7 @@ import time
 from datetime import datetime
 
 from . import rack
-from .machine import is_unknown_command
+from .machine import STATUS_UNSUPPORTED, is_unknown_command
 from .store import private_file, write_atomic
 
 STAGES = ("need_zero", "zeroing", "idle", "hanging", "dropping")
@@ -83,25 +83,47 @@ class HomeCycle:
         self.seen_session = None     # 最後に「接続した」と扱った接続の目印
         self.notices = []            # 別のスレッドから、次の受付のときに読み上げる案内
         self._told_dry_stage = None  # DRY を無視した案内を、工程ごとに 1 回だけ出す
+        self.progressed = False      # この起動のなかで工程を進めたか（最初の接続を再接続と取り違えないため）
+        self.resuming = False        # 再開の確認・合わせ直しの途中（その間に来た DRY では落とさない）
+        self.broken_copy = None      # 壊れた記録の写し（あれば）
         if path is not None and path.exists():
             self._load()
 
     def _load(self):
+        raw = None
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = self.path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
             stage, width = data.get("stage"), data.get("width_cm")
-            problem = self.check(stage, width)
+            problem = self.check(stage, width, data.get("version"), data.get("hanger"))
         except (OSError, ValueError, AttributeError) as e:
             problem = f"読めません（{e}）"
         if problem:
             self.problem = problem
             self.stage, self.width_cm = "need_zero", None
+            if raw is not None:
+                self._keep_broken_copy(raw)
             return
         self.stage, self.width_cm = stage, width
         self.has_record = True
 
-    def check(self, stage, width):
+    def _keep_broken_copy(self, raw):
+        """壊れた・食い違う記録の写しを残す（このあと最初からやり直して上書きするため。store.py と同じ）"""
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        kept = self.path.with_name(f"{self.path.name}.broken-{stamp}")
+        try:
+            kept.write_bytes(raw)
+            private_file(kept)
+            self.broken_copy = kept
+        except OSError as e:
+            print(f"  [家庭モード] 壊れた工程の記録の写しを残せませんでした（{e}）", flush=True)
+
+    def check(self, stage, width, version=1, hanger=None):
         """記録が正しいか。おかしければ理由の文字列"""
+        if version != 1:
+            return f"記録の形（version {version!r}）が分かりません"
+        if hanger is not None and hanger != self.hanger:
+            return f"記録のハンガー番号 {hanger!r} が、設定のハンガー {self.hanger} 番と違います"
         if stage not in STAGES:
             return f"工程 {stage!r} が分かりません"
         if stage == "hanging":
@@ -119,6 +141,7 @@ class HomeCycle:
             self.stage = stage
             self.width_cm = width_cm
             self._told_dry_stage = None
+            self.progressed = True
             if changed:   # 変わらないときは書かない（むだな書き込みをしない）
                 self.save()
                 self.has_record = True
@@ -167,19 +190,31 @@ def watch_connection(cfg, vc, mc, cycle):
 
 
 def on_connect(cfg, vc, mc, cycle, first):
-    """接続した（起動時の最初の接続も含む）。工程の記録に合わせて、リセットするか続きから合わせる"""
-    if cycle.problem:
-        reason = cycle.problem
-        cycle.problem = None
-        print(f"  （工程の記録: {reason}）")
+    """接続した（起動時の最初の接続も含む）。工程の記録に合わせて、リセットするか続きから合わせる
+
+    first: この起動で初めての接続。前回の記録から続けるときは「前回の記録」、そうでなければ「接続が切れていました」と案内する
+    """
+    with cycle.lock:
+        problem, cycle.problem = cycle.problem, None
+        stage, progressed = cycle.stage, cycle.progressed
+    if problem:
+        print(f"  （工程の記録: {problem}）")
+        if cycle.broken_copy is not None:
+            print(f"  （記録の写し: {cycle.broken_copy}）")
         reset_to_start(cfg, vc, mc, cycle, "工程の記録が読めないので、最初からやり直します")
         return
 
-    stage = cycle.stage
+    if first and progressed and stage in ("idle", "hanging", "dropping"):
+        # 起動したあと Bluetooth が後からつながり、その接続で工程を進めていた（受付の確認と接続の間の行き違い）。
+        # 切断からの再接続ではないので、機械を合わせ直さない
+        print("  （この起動のなかで進めた工程なので、そのまま続けます）")
+        return
+
+    lead = "前回の記録があります" if first else "接続が切れていました"
     if stage in ("need_zero", "zeroing"):
         # 接続したら幅のゼロ調整（記録がないとき＝初めてのときも need_zero から始まる）
         if not first:
-            vc.say("接続が切れていました。幅をゼロに戻すところから続けます")
+            vc.say(f"{lead}。幅をゼロに戻すところから続けます")
         cycle.set("need_zero")
         ensure_zero(cfg, vc, mc, cycle)
         return
@@ -187,46 +222,61 @@ def on_connect(cfg, vc, mc, cycle, first):
     if stage == "idle":
         # 幅を決める前（PUT の前）: 動かさない。「掛ける」から（設計 6.2）
         if not first:
-            vc.say("接続が切れていました。次の服を掛けるところから続けます")
+            vc.say(f"{lead}。次の服を掛けるところから続けます")
         return
 
     if stage == "dropping":
-        vc.say("接続が切れていました。服を落とす工程のあとから続けます")
+        vc.say(f"{lead}。服を落とす工程のあとから続けます")
         cycle.set("need_zero")
         ensure_zero(cfg, vc, mc, cycle)
         return
 
     # hanging: 服が掛かっている記録
     if getattr(cfg, "HOME_RECONNECT", "resume") == "reset":
-        reset_to_start(cfg, vc, mc, cycle, "接続が切れたので、最初からやり直します")
+        reset_to_start(cfg, vc, mc, cycle, f"{lead}。最初からやり直します")
         return
-    resume_hanging(cfg, vc, mc, cycle)
+    resume_hanging(cfg, vc, mc, cycle, lead)
 
 
-def resume_hanging(cfg, vc, mc, cycle):
-    """続きから: 案内 →「動かして」→ ゼロ位置 → 記録した幅 → 乾燥待ちに戻る。合わせられなければリセット"""
+def resume_hanging(cfg, vc, mc, cycle, lead="接続が切れていました"):
+    """続きから: 案内 →「動かして」→ ゼロ位置 → 記録した幅 → 乾燥待ちに戻る。合わせられなければリセット
+
+    確認と合わせ直しの間は cycle.resuming を立て、そのあいだに来た DRY では落とさない（二重に進まないため）。
+    """
+    with cycle.lock:
+        cycle.resuming = True
+    try:
+        ok = _resume_hanging(cfg, vc, mc, cycle, lead)
+    finally:
+        with cycle.lock:
+            cycle.resuming = False
+    if ok:
+        vc.say("乾いたら、自動で落とします")
+
+
+def _resume_hanging(cfg, vc, mc, cycle, lead):
     n, cm = cycle.hanger, cycle.width_cm
-    vc.say(f"接続が切れていました。服を乾かす工程から続けます。ハンガー {n} 番の幅は {cm:g} センチの記録です")
+    vc.say(f"{lead}。服を乾かす工程から続けます。ハンガー {n} 番の幅は {cm:g} センチの記録です")
     ready = rack.check_ready(mc, vc.say)
     if not ready:
         reset_to_start(cfg, vc, mc, cycle, "機械の準備ができていないので、最初からやり直します")
-        return
+        return False
     word = cfg.HOME_CONFIRM_WORD
     ok = vc.ask(f"幅をいったんゼロ位置に戻してから、{cm:g} センチに合わせ直します。"
                 f"ハンガーから手を離して「{word}」と言ってください", [word, CANCEL])
     if ok != word:
         reset_to_start(cfg, vc, mc, cycle, "合わせ直さないので、最初からやり直します")
-        return
+        return False
     result = _zero(cfg, mc, cycle, vc.say, keep_stage=True)
     if result == ZERO_FAILED:
         reset_to_start(cfg, vc, mc, cycle, "ゼロ位置に戻せなかったので、最初からやり直します")
-        return
+        return False
     t = rack.send_checked(mc, f"PUT:{n}:{cm}", rack.check_ready(mc, vc.say))
     if rack.report(t, mc, vc.say, ok_text=f"幅を {cm:g} センチに合わせ直します") != rack.DONE:
         reset_to_start(cfg, vc, mc, cycle, "幅を合わせ直せなかったので、最初からやり直します")
-        return
+        return False
     cycle.set("hanging", cm)
-    vc.say("乾いたら、自動で落とします")
+    return True
 
 
 def reset_to_start(cfg, vc, mc, cycle, reason):
@@ -288,7 +338,7 @@ def _zero(cfg, mc, cycle, say, keep_stage=False):
         return ZERO_FAILED
     t = rack.send_checked(mc, f"ZERO:{n}", ready)
     if t is not None:
-        t.wait(getattr(mc, "reply_timeout", 5.0))
+        wait_result(cfg, mc, t)
         if isinstance(t.result, str) and t.result.startswith("ERR:") and is_unknown_command(t.result):
             cycle.zero_supported = False
             say("この ESP32 には、幅をゼロに戻す命令がありません。次の幅合わせで幅が決まります")
@@ -303,7 +353,7 @@ def _zero(cfg, mc, cycle, say, keep_stage=False):
         return ZERO_FAILED
     if not keep_stage:
         cycle.set("zeroing")
-    if not wait_ready(cfg, mc, getattr(cfg, "HOME_ZERO_WAIT_SEC", 30.0)):
+    if not wait_done(cfg, mc, getattr(cfg, "HOME_ZERO_WAIT_SEC", 30.0)):
         say("幅がゼロに戻り終わったか、まだ分かりません。少し待ってから「掛ける」と言ってください")
         return ZERO_FAILED
     if not keep_stage:
@@ -312,18 +362,51 @@ def _zero(cfg, mc, cycle, say, keep_stage=False):
     return ZERO_DONE
 
 
-def wait_ready(cfg, mc, limit_sec):
-    """STATUS が READY になる（動き終わる）まで、1 秒ごとに聞いて待つ。時間内に READY なら True"""
-    deadline = time.monotonic() + limit_sec
-    while not rack.is_ready(rack.status_of(mc)):
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(getattr(cfg, "HOME_POLL_SEC", 1.0))
+BUSY_STATUSES = ("MOVING", "INITIALIZING")   # 動いている・準備中（終わるのを待つ状態）
+
+
+def wait_result(cfg, mc, ticket):
+    """命令の結果が決まるまで待つ（ほかの命令が先に並んでいても、返事の待ち時間 1 回分で打ち切らない）
+
+    machine.py は、どの命令も最後には OK / ERR / NO_REPLY / DISCARDED などで終える。
+    HOME_REPLY_WAIT_SEC を過ぎても決まらなければ None（結果不明として扱う）
+    """
+    return ticket.wait(getattr(cfg, "HOME_REPLY_WAIT_SEC", 60.0))
+
+
+def wait_done(cfg, mc, limit_sec):
+    """動かす命令が受け付けられたあと、動き終わるまで待つ。時間内に終われば True
+
+    覚えている状態（送る直前に聞いた READY）は見ない。毎回 STATUS を聞き直す。
+      - MOVING / INITIALIZING を見たら、そのあと READY に戻ったところで終わりとする
+      - 動いている状態を一度も見ずに READY が続くときは、HOME_MOTION_SETTLE_SEC 秒たってから終わりとする
+        （すぐ終わる動き、または返事の間に終わった動きのため）
+      - STATUS を知らないスケッチ（今の main）は終わりが分からないので、待たずに True（今までどおり）
+    """
+    poll = getattr(cfg, "HOME_POLL_SEC", 1.0)
+    settle = getattr(cfg, "HOME_MOTION_SETTLE_SEC", 3.0)
+    start = time.monotonic()
+    saw_busy = False
+    while True:
+        if rack.status_of(mc) == STATUS_UNSUPPORTED:
+            return True
         t = mc.send("STATUS")
         if t is None:
             return False
-        t.wait(getattr(mc, "reply_timeout", 5.0))
-    return True
+        result = t.wait(getattr(mc, "reply_timeout", 5.0))
+        fresh = isinstance(result, str) and result.startswith("STATUS:")
+        status = rack.status_of(mc)
+        if status == STATUS_UNSUPPORTED:
+            return True
+        elapsed = time.monotonic() - start
+        if fresh:
+            if status.startswith(BUSY_STATUSES):
+                saw_busy = True
+            elif rack.is_ready(status) and (saw_busy or elapsed >= settle):
+                return True
+        if elapsed >= limit_sec:
+            return False
+        time.sleep(poll)
 
 
 def ready_for_new_garment(cfg, vc, mc, cycle):
@@ -367,7 +450,16 @@ def make_drop_requester(mc, cycle, cfg=None):
     受信の途中で呼ばれるので、読み上げも返事待ちもしない。返事は別のスレッドで待って工程を進める。
     """
     def handle(n):
+        if n != cycle.hanger:
+            # 家庭モードで落とすのは伸縮ハンガー（HOME_HANGER）だけ。ほかの番号の DRY では何も送らない
+            print(f"\n  ハンガー {n} から乾燥の知らせが来ましたが、家庭モードのハンガーは {cycle.hanger} 番なので、"
+                  "何もしません", flush=True)
+            return
         with cycle.lock:
+            if cycle.resuming:
+                # 再開の確認・合わせ直しの途中。終わってから次の DRY で落とす（ESP32 は DRY を送り直す）
+                print(f"\n  ハンガー {n} から乾燥の知らせが来ましたが、再開の途中なので、あとで落とします", flush=True)
+                return
             if cycle.stage != "hanging" or cycle.drop_pending:
                 if cycle._told_dry_stage != cycle.stage and not cycle.drop_pending:
                     cycle._told_dry_stage = cycle.stage
@@ -387,7 +479,7 @@ def make_drop_requester(mc, cycle, cfg=None):
 
 def _after_drop(mc, cycle, ticket, cfg):
     """DROP の返事を待つ。受け付けられたら、落とし終わるのを待って、自動で幅をゼロに戻す"""
-    result = ticket.wait(getattr(mc, "reply_timeout", 5.0))
+    result = wait_result(cfg, mc, ticket) if cfg is not None else ticket.wait(getattr(mc, "reply_timeout", 5.0))
     with cycle.lock:
         if ticket.ok:
             cycle.set("dropping")
@@ -407,7 +499,7 @@ def _after_drop(mc, cycle, ticket, cfg):
         return
     try:
         # 落とし終わる（ESP32 の STATUS が READY に戻る）のを待ってから、ゼロ位置へ
-        if not wait_ready(cfg, mc, getattr(cfg, "HOME_DROP_WAIT_SEC", 30.0)):
+        if not wait_done(cfg, mc, getattr(cfg, "HOME_DROP_WAIT_SEC", 30.0)):
             cycle.notice("落とし終わったか分かりません。次の「掛ける」で、服が残っていないか確かめます")
             return
         cycle.notice("服を落としました。幅をゼロ位置へ戻します。ハンガーに手を近づけないでください")
