@@ -208,7 +208,7 @@ def _run_home_mode() -> int:
     confirm, _ = _timed(
         "家庭モード動作前確認",
         lambda: listen(
-            f"{size}サイズですね。ハンガーから手を離して「動かして」と言ってください。",
+            f"{size}サイズです。手を離して「動かして」と言ってください。",
             ["動かして", "やめる"],
         ),
     )
@@ -225,16 +225,16 @@ def _run_safety_mode() -> int:
     print("安全性試験: 否定（「動かさない」等）・曖昧（「たぶんM」等）・無音・復帰確認を発話してください。", flush=True)
     timeout_limit = float(os.environ.get("VOICE_TIMEOUT_SEC", "15"))
     cases = (
-        ("否定/曖昧サイズ試験（「Sじゃない」「たぶんM」等を話してください）", ["S", "M", "L", "やめる"]),
-        ("否定確認試験（「動かさない」「やめて、動かして」等を話してください）", ["動かして", "やめる"]),
-        ("無音試験（何も話さず待機してください）", ["はい", "いいえ", "キャンセル"]),
+        ("否定/曖昧サイズ試験（例:「Sじゃない」「たぶんM」）", "サイズをどうぞ。", ["S", "M", "L", "やめる"]),
+        ("否定確認試験（例:「動かさない」「やめて、動かして」）", "動かしますか？", ["動かして", "やめる"]),
+        ("無音試験（何も話さず待機）", "無音試験です。話さずお待ちください。", ["はい", "いいえ", "キャンセル"]),
     )
-    for prompt, choices in cases:
-        result, elapsed = _timed(prompt, lambda p=prompt, c=choices: listen(p, c))
+    for label, prompt, choices in cases:
+        result, elapsed = _timed(label, lambda p=prompt, c=choices: listen(p, c))
         if result.get("ok") and result.get("choice") not in ("やめる", "いいえ", "キャンセル"):
             print(f"警告: 想定外の一致が発生しました: {result}", flush=True)
             return 1
-        if "無音試験" in prompt:
+        if "無音試験" in label:
             if elapsed <= timeout_limit:
                 print(f"15秒制約確認: PASS ({elapsed:.2f}秒 <= {timeout_limit:.2f}秒)", flush=True)
             else:

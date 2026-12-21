@@ -85,6 +85,19 @@ def _min_confidence() -> float:
     return val
 
 
+def _min_text_confidence() -> float:
+    raw = os.environ.get("VOICE_TEXT_MIN_CONFIDENCE", "0.40").strip()
+    if not raw:
+        return 0.40
+    try:
+        val = float(raw)
+    except ValueError as error:
+        raise VoiceProcessError("VOICE_TEXT_MIN_CONFIDENCE が不正です") from error
+    if not math.isfinite(val) or not 0.0 <= val <= 1.0:
+        raise VoiceProcessError("VOICE_TEXT_MIN_CONFIDENCE は 0.0〜1.0 の範囲です")
+    return val
+
+
 def _min_snr_db() -> float | None:
     raw = os.environ.get("VOICE_MIN_SNR", "").strip()
     if not raw:
@@ -235,6 +248,7 @@ class _AzureSdkWorker:
                     "stt_connection_open_started": 2,
                     "stt_connection_established": 3,
                     "stt_recognition_started": 4,
+                    "stt_speech_detected": 4,
                     "stt_recognition_completed": 5,
                     "tts_synthesizer_init": 1,
                     "tts_connection_open_started": 2,
@@ -404,7 +418,7 @@ def _parse_tts_response(result: dict[str, object]) -> None:
     _raise_for_error_status(result, operation="synthesis")
 
 
-def _parse_stt_response(result: dict[str, object]) -> tuple[str, bool]:
+def _parse_stt_response(result: dict[str, object], *, free_text: bool = False) -> tuple[str, bool]:
     if not isinstance(result, dict) or not isinstance(result.get("status"), str):
         raise VoiceProcessError("Azure Speech returned an invalid response shape")
 
@@ -477,7 +491,7 @@ def _parse_stt_response(result: dict[str, object]) -> tuple[str, bool]:
                         flush=True,
                     )
         if _noise_guard_enabled():
-            min_conf = _min_confidence()
+            min_conf = _min_text_confidence() if free_text else _min_confidence()
             if top_conf is not None and top_conf < min_conf:
                 print(
                     f"Azure Speech noise guard: rejected low confidence ({top_conf:.3f} < {min_conf:.3f})",
@@ -546,6 +560,8 @@ def _speak(text: str, deadline: float | None = None) -> None:
 def _recognize_mic(
     deadline: float,
     phrases: list[str] | None = None,
+    *,
+    free_text: bool = False,
 ) -> tuple[str, bool]:
     _require_credentials()
     weight = _phrase_weight()
@@ -570,7 +586,7 @@ def _recognize_mic(
                 f"音声処理時間 Azure STT全体: {time.perf_counter() - started_at:.2f}秒",
                 flush=True,
             )
-    return _parse_stt_response(response)
+    return _parse_stt_response(response, free_text=free_text)
 
 
 def speak(text: str) -> None:
@@ -864,7 +880,10 @@ def _listen(prompt: str, choices: list[str] | None) -> dict[str, object]:
 
             for attempt in range(_MAX_ATTEMPTS):
                 _play_ready_beep()
-                text, truncated = _recognize_mic(deadline, phrases=choices)
+                if choices is None:
+                    text, truncated = _recognize_mic(deadline, phrases=None, free_text=True)
+                else:
+                    text, truncated = _recognize_mic(deadline, phrases=choices)
                 if text:
                     last_text = text
 

@@ -959,6 +959,36 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
             with self.subTest(rejected=text):
                 self.assertIsNone(voice._match_choice(text, choices))
 
+    def test_free_text_uses_lower_confidence_threshold_while_choices_stay_strict(self):
+        mid_conf_res = {
+            "status": "recognized",
+            "text": "テスト名",
+            "truncated_suspected": False,
+            "confidence": 0.49,
+            "snr": 0.0,
+        }
+        very_low_conf_res = {
+            "status": "recognized",
+            "text": "テスト名",
+            "truncated_suspected": False,
+            "confidence": 0.35,
+            "snr": 0.0,
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "VOICE_NOISE_GUARD": "1",
+                    "VOICE_MIN_CONFIDENCE": "0.60",
+                    "VOICE_TEXT_MIN_CONFIDENCE": "0.40",
+                },
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(voice._parse_stt_response(mid_conf_res, free_text=False), ("", False))
+            self.assertEqual(voice._parse_stt_response(mid_conf_res, free_text=True), ("テスト名", False))
+            self.assertEqual(voice._parse_stt_response(very_low_conf_res, free_text=True), ("", False))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -297,11 +297,13 @@ class _PersistentRecognizer:
         self._recognizer = None
         self._call_count = 0
         self._on_session_started = None
+        self._on_speech_detected = None
         self._has_session_started_signal = False
 
     def reset(self) -> None:
         self._recognizer = None
         self._on_session_started = None
+        self._on_speech_detected = None
         self._has_session_started_signal = False
 
     @property
@@ -310,6 +312,9 @@ class _PersistentRecognizer:
 
     def set_session_started_callback(self, callback) -> None:
         self._on_session_started = callback
+
+    def set_speech_detected_callback(self, callback) -> None:
+        self._on_speech_detected = callback
 
     def _connect_events(self, recognizer) -> None:
         self._has_session_started_signal = False
@@ -322,6 +327,14 @@ class _PersistentRecognizer:
 
             started_signal.connect(_handle_started)
             self._has_session_started_signal = True
+        speech_signal = getattr(recognizer, "speech_start_detected", None)
+        if speech_signal is not None and hasattr(speech_signal, "connect"):
+            def _handle_speech(_evt) -> None:
+                cb = self._on_speech_detected
+                if cb is not None:
+                    cb()
+
+            speech_signal.connect(_handle_speech)
 
     def get_or_create(
         self,
@@ -490,6 +503,7 @@ def _recognize_mic(
 
     recognition_started = time.perf_counter()
     started_notified = False
+    speech_notified = False
     notify_lock = threading.Lock()
 
     def _notify_started() -> None:
@@ -501,11 +515,22 @@ def _recognize_mic(
         if progress is not None:
             progress("stt_recognition_started", time.perf_counter() - recognition_started)
 
+    def _notify_speech_detected() -> None:
+        nonlocal speech_notified
+        with notify_lock:
+            if speech_notified:
+                return
+            speech_notified = True
+        if progress is not None:
+            progress("stt_speech_detected", time.perf_counter() - recognition_started)
+
     use_session_event = progress is not None and recognizer_holder.has_session_started_signal
     if use_session_event:
         recognizer_holder.set_session_started_callback(_notify_started)
     elif progress is not None:
         _notify_started()
+    if progress is not None:
+        recognizer_holder.set_speech_detected_callback(_notify_speech_detected)
     try:
         result = recognizer.recognize_once_async().get()
     except Exception:
@@ -513,6 +538,7 @@ def _recognize_mic(
         raise
     finally:
         recognizer_holder.set_session_started_callback(None)
+        recognizer_holder.set_speech_detected_callback(None)
     recognition_seconds = time.perf_counter() - recognition_started
     total_seconds = time.perf_counter() - call_started
     if progress is not None:
