@@ -1,5 +1,7 @@
 # store.py
-# 人とハンガー番号の登録・検索・解放。JSON（body/data/people.json）に保存するので再起動しても残る。
+# 人とハンガー番号の登録・検索・解放。JSON（config.DATA_FILE）に保存するので再起動しても残る。
+# 保存先は環境（dev / test / live）ごとに、リポジトリの外のフォルダ（docs/profiles.md）。
+# 例: Pi の本番なら ~/.local/state/hanger-system/live/people.json（前は body/data/people.json だった）
 #
 # 顔のデータ（face）は画像処理から預かったものを、中身を見ずにそのまま保存する。
 # 顔の比べ方・モデルの違いの扱いは画像処理側の仕事なので、ここには numpy も しきい値 もない。

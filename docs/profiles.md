@@ -72,6 +72,41 @@ ESP32 にも登録データにも触る前に検査し、問題があれば理�
 - **ESP32 の USB 試験の命令（`DRYTEST`、`MOTOR1` / `MOTOR2` / `MOTOR0` など）**: 本番用の書き込みで使えなくするかは、ESP32 の担当（junseimatsuda さん・ArisaDazai さん）で決めます
 - `tools/mock_cloak_voice_bridge.py` は、今も `body/data/mock_people.json` を使います（画像処理・音声の担当の道具）
 
+---
+
+## 前の保存先からの引き継ぎ
+
+前は、登録データをリポジトリの中の `body/data/people.json` に置いていました。今は環境ごとに、リポジトリの外に置きます。**自動では移しません**（本番のデータを勝手に動かさないため）。
+
+起動したとき、前の保存先にファイルがあって今の保存先にない場合は、次のようにします。
+
+| 環境 | 起動したときの動き |
+|---|---|
+| `live` | 止まる（空のデータから始めると、登録済みの人のハンガーを別の人に割り当ててしまうため） |
+| `dev` / `test` | 「注意」を出して、そのまま起動する（空のデータで始まる） |
+
+移し方（プログラムを止めてから行う）:
+
+Pi（本番）:
+
+```bash
+mkdir -p ~/.local/state/hanger-system/live
+cp -p body/data/people.json ~/.local/state/hanger-system/live/people.json
+chmod 600 ~/.local/state/hanger-system/live/people.json
+HANGER_ENV=live python3 -m body.store check     # 中身を検査する（書き換えない）
+```
+
+Windows（開発用。PowerShell）:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\hanger-system\dev"
+Copy-Item body\data\people.json "$env:LOCALAPPDATA\hanger-system\dev\people.json"
+python -m body.store check
+```
+
+- 検査で問題がなければ、前のファイル（`body/data/people.json`）は消してかまいません（`.gitignore` 済みなので、コミットはされません）。残しておいても、今の保存先にファイルができたあとは案内は出ません
+- `HANGER_DATA_DIR` で保存先を変えているときは、そのフォルダに写します
+
 ## 試験
 
 ```

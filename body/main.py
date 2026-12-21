@@ -195,6 +195,8 @@ def main(argv=None):
             print(f"  - {p}")
         print("  （環境の決まりは docs/profiles.md）")
         return 2
+    for line in profile.migration_notice():   # dev / test では案内だけして続ける（live は上で止まる）
+        print(f"  注意: {line}")
 
     mc = machine.open_machine(config)
     if args.mode == "home":
