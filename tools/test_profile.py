@@ -44,7 +44,8 @@ class ProfileTestBase(unittest.TestCase):
         self._legacy = patch.object(profile, "legacy_data_file", lambda: self.legacy)
         self._legacy.start()
         self._saved = {k: getattr(config, k) for k in
-                       ("PROFILE", "DATA_FILE", "MACHINE_MODE", "VISION_FILE", "VOICE_FILE")}
+                       ("PROFILE", "DATA_FILE", "MACHINE_MODE", "VISION_FILE", "VOICE_FILE",
+                        "HOME_WIDTH_METHOD", "HOME_WIDTH_METHODS")}
 
     def tearDown(self):
         self._legacy.stop()
@@ -117,7 +118,26 @@ class Condition3StartupCheck(ProfileTestBase):
         self.assertIn("#38", problems[0])
 
     def test_live_home_with_real_parts_is_allowed(self):
-        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py")
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 VISION_FILE=ROOT / "vision" / "vision.py")
+        self.assertEqual(profile.check("home"), [])
+
+    def test_live_home_camera_with_fake_vision_is_refused(self):
+        # 家庭モードでも、幅をカメラで決められる設定なら、仮の画像処理では起動しない（レビュー 5）
+        for method in (None, "camera"):
+            with self.subTest(method=method):
+                self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                         HOME_WIDTH_METHOD=method)
+                self.assertTrue(any("カメラ" in p for p in profile.check("home")))
+
+    def test_live_home_without_camera_allows_fake_vision(self):
+        for method in ("size", "cm", "person"):
+            with self.subTest(method=method):
+                self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                         HOME_WIDTH_METHOD=method)
+                self.assertEqual(profile.check("home"), [])
+        self.use("live", MACHINE_MODE="bt", VOICE_FILE=ROOT / "voice" / "voice.py",
+                 HOME_WIDTH_METHOD=None, HOME_WIDTH_METHODS=("size", "cm"))
         self.assertEqual(profile.check("home"), [])
 
     def test_live_data_inside_repo_is_refused(self):

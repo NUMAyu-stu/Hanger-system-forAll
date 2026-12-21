@@ -107,10 +107,18 @@ def by_cm(cfg, vc, _cache):
     return None
 
 
-def by_person(cfg, vc, _cache):
+def by_person(cfg, vc, cache):
+    # 登録データは毎回読み直す（クロークモードで登録が増えるため）。ただし壊れていると分かったら、
+    # この起動の間は読み直さない（読むたびに .broken の写しを作ってしまうため。Issue #32）
+    if "store_error" in cache:
+        vc.say("登録データを読めないので、この方法は使えません")
+        print(f"  （{cache['store_error']}。直すときは docs/data-recovery.md。直したら起動し直してください）")
+        return None
     try:
         st = Store(cfg.DATA_FILE, cfg.HANGER_COUNT)
     except (StoreError, OSError) as e:
+        if isinstance(e, StoreError):
+            cache["store_error"] = e
         vc.say("登録データを読めないので、この方法は使えません")
         print(f"  （{e}）")
         return None
