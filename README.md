@@ -167,7 +167,8 @@ Hanger-system-forAll/
 | 測定が遅い・時間切れになる | [docs/setup-raspi.md](docs/setup-raspi.md) の「YOLO を速くする」 |
 | ESP32 につながらない | [docs/setup-esp32.md](docs/setup-esp32.md) の「本体から使う」の表 |
 | ESP32 に書き込む方法 | [docs/setup-esp32.md](docs/setup-esp32.md) の「スケッチを書き込む」 |
-| 登録データがどこにあるか | `body/data/people.json`（個人情報。Git には入れない） |
+| 登録データがどこにあるか | 環境（dev / test / live）ごとに、リポジトリの外のフォルダ。起動時に表示する。[docs/profiles.md](docs/profiles.md)（個人情報。Git には入れない） |
+| 開発・試験・本番を切り替えたい | `python run.py --env live` など。[docs/profiles.md](docs/profiles.md) |
 | 登録データが壊れて起動しない・復旧したい | [docs/data-recovery.md](docs/data-recovery.md)（`python -m body.store check` / `restore`） |
 
 ---

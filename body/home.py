@@ -16,6 +16,8 @@
 # 音声で聞き取れないときは、キーボード入力に切り替える。案内は vc.say で画面に出し、音声があれば読み上げる（voice_client.py）。
 # ESP32 は自分の判断では落とさない。落とすかどうかはラズパイがモードを見て決める（docs/esp32-commands.md）。
 
+import time
+
 from . import rack
 from .voice_client import Voice
 
@@ -34,12 +36,18 @@ def run_home(cfg, mc):
     if not rack.is_ready(mc.rack_status) and mc.connected:
         print("  （初期化は、家庭モードを終えて python run.py --mode rack で行います）")
 
+    live = getattr(cfg, "PROFILE", "dev") == "live"
     commands = [CMD_HANG, CMD_QUIT]
-    if cfg.MACHINE_MODE == "print":
+    # 仮の「乾いた」は、機械なしで試すときだけ。本番（live）では使わない（Issue #31）
+    if cfg.MACHINE_MODE == "print" and not live:
         commands.insert(1, CMD_FAKE_DRY)
 
     while True:
         cmd = vc.ask("何をしますか？", commands)
+        if cmd is None and live:
+            # 本番では、聞き取れなくても終わらず、また聞く（キーボードで終わらせる手段がないため）
+            time.sleep(1.0)
+            continue
         if cmd is None or cmd == CMD_QUIT:
             break
         if cmd == CMD_HANG:
