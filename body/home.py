@@ -51,7 +51,8 @@ def run_home(cfg, mc):
 def do_hang(cfg, vc, mc):
     n = cfg.HOME_HANGER
     # サイズを聞く前に確かめる（答えてから「動かせません」にならないように）
-    if not rack.check_ready(mc, vc.say):
+    ready = rack.check_ready(mc, vc.say)
+    if not ready:
         return
     sizes = list(cfg.HOME_SIZE_CM)
     size = vc.ask("服のサイズを言ってください", sizes + [CANCEL])
@@ -67,10 +68,16 @@ def do_hang(cfg, vc, mc):
         vc.say("やめました。ハンガーは動かしていません")
         return
 
-    # ESP32 が受け付けたときだけ「幅が変わったら掛けて」と案内する（断られたのに待たせないように）
-    if not rack.report(mc.send(f"PUT:{n}:{cm}"), mc, vc.say,
-                       ok_text=f"ハンガー {n} の幅を {cm} センチに合わせます"):
+    # ESP32 が受け付けたときだけ「幅が変わったら掛けて」と案内する（断られたのに待たせないように）。
+    # 確かめてから送るまでの間（音声で答えている間）に接続が変わったら、送らずに取り消す
+    result = rack.report(rack.send_checked(mc, f"PUT:{n}:{cm}", ready), mc, vc.say,
+                         ok_text=f"ハンガー {n} の幅を {cm} センチに合わせます")
+    if result == rack.NOT_DONE:
         vc.say("ハンガーの幅は変わりません")
+        return
+    if result == rack.UNKNOWN:
+        # 返事がないだけで、届いて動いているかもしれない。「変わりません」とは言わない
+        vc.say("幅が変わったか分かりません。動きが止まったのを確かめてから、服を掛けてください")
         return
     vc.say("幅が変わったら、服を掛けてください。乾燥の通知を受けたらロック解除を依頼します")
     if cfg.MACHINE_MODE == "print":
@@ -82,11 +89,26 @@ def make_dry_handler(mc):
 
     受信の途中で呼ばれるので、ここでは読み上げ（vc.say）も、返事待ち（ticket.wait）もしない。
     受信が止まらないように。ESP32 が断ったときは machine.py が理由を表示する。
+
+    DROP も、ほかの動かす命令と同じく、円盤の準備ができているときだけ送る（PR #40 レビュー③）。
+    ESP32 も DROP の前に自分で確かめるが、ラズパイ側でも準備ができていないのに解除を依頼しない。
+    ESP32 は乾燥が続く間 DRY を送り直すので、準備ができれば次の DRY で依頼する。
+    準備ができていない案内は、状態が変わったときだけ出す（DRY は 10 秒ごとに届くため）。
     """
+    told = {"status": None}
+
     def handle(line):
         n = parse_dry(line)
         if n is None:
             return
+        status = rack.status_of(mc)
+        if not rack.is_ready(status):
+            if told["status"] != status:
+                told["status"] = status
+                print(f"\n  ハンガー {n} が乾きましたが、円盤の準備ができていないので解除を依頼しません"
+                      f"（{rack.describe(status)}）", flush=True)
+            return
+        told["status"] = None
         print(f"\n  ハンガー {n} が乾きました → 解除を依頼します", flush=True)
         mc.send(f"DROP:{n}")
     return handle

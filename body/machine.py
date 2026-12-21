@@ -148,13 +148,17 @@ class PrintMachine:
     """
 
     reply_timeout = 1.0
+    _SESSION = object()   # 機械なしでは接続は切れないので、目印はずっと同じ
 
     def __init__(self):
         self.on_event = None   # ESP32 からの知らせ（DRY:3 など）を受け取る関数
         self.rack_status = "READY:1"
         self.connected = True
 
-    def send(self, text):
+    def session_token(self):
+        return self._SESSION
+
+    def send(self, text, session=None):
         log(f"送信（表示のみ） {text}")
         t = Ticket(text)
         if text == "STATUS":
@@ -218,14 +222,23 @@ class BtMachine:
         """ticket.wait() で待つ目安。前の命令の返事待ちを 1 件分見込む"""
         return self.ack_timeout * 2 + 1.0
 
-    def send(self, text):
-        """現在の接続だけで有効な依頼。Ticket を返す。つながっていなければ送らずに None"""
-        session = self.session_token()
-        if session is None:
+    def send(self, text, session=None):
+        """現在の接続だけで有効な依頼。Ticket を返す。つながっていなければ送らずに None
+
+        session を渡すと、その接続のままのときだけ送る。人が確認している間や、準備を確かめてから
+        送るまでの間に切断・再接続があったら、送らずに取り消す（結果は DISCARDED）。
+        確認したのは前の接続の状態なので、新しい接続でその確認を使わないため。
+        """
+        current = self.session_token()
+        if current is None:
             log(f"{text} を破棄しました。接続を確認してから操作し直してください")
             return None
         ticket = Ticket(text)
-        self.box.put(("SEND", (ticket, time.monotonic(), session)))
+        if session is not None and session is not current:
+            log(f"確かめてから送るまでの間に接続が変わったので、{text} を取り消しました")
+            ticket.finish("DISCARDED")
+            return ticket
+        self.box.put(("SEND", (ticket, time.monotonic(), current)))
         return ticket
 
     def simulate(self, line):
@@ -322,7 +335,7 @@ class BtMachine:
         if reply is None:
             log("STATUS の返事がありません。円盤の状態は不明のままです（status で聞き直せます）")
         elif is_unknown_command(reply):
-            log("この ESP32 のスケッチは STATUS を知りません。準備の確認なしで、今までどおり命令を送ります")
+            log("この ESP32 のスケッチは STATUS を知りません（円盤の準備確認の仕組みなし）")
             self.set_status(STATUS_UNSUPPORTED)
         elif reply.startswith("ERR:"):
             log(f"STATUS → {explain_error(reply)}（{reply}）")

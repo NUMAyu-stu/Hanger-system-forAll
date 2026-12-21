@@ -83,7 +83,8 @@ def do_register(vs, st, mc, name, vc=None):
         say(vc, "空いているハンガーがありません")
         return
     # 測ってから断られると「登録はされたのに動かない」になるので、先に確かめる
-    if not rack.check_ready(mc, lambda t: say(vc, t)):
+    ready = rack.check_ready(mc, lambda t: say(vc, t))
+    if not ready:
         return
 
     say(vc, "カメラの正面に立ってください。測定します")
@@ -98,16 +99,19 @@ def do_register(vs, st, mc, name, vc=None):
     p = st.register(name, s.shoulder_cm, s.face)
     say(vc, f"{p.name} さんを登録しました。ハンガー {p.hanger} 番です")
     print(f"  （肩幅 {p.shoulder_cm} cm）")
-    rack.report(mc.send(f"PUT:{p.hanger}:{p.shoulder_cm}"), mc, lambda t: say(vc, t),
+    # 測っている間に接続が変わったら、送らずに取り消す（確かめたのは前の接続の状態なので）
+    rack.report(rack.send_checked(mc, f"PUT:{p.hanger}:{p.shoulder_cm}", ready), mc, lambda t: say(vc, t),
                 ok_text="",
-                fail_tail=f"登録は残っています。やり直すときは del {p.name} で消してから登録してください")
+                fail_tail=f"登録は残っています。やり直すときは del {p.name} で消してから登録してください",
+                unknown_tail="登録は残っています")
 
 
 def call_hanger(mc, p, vc=None):
     """GET を送り、受け付けられたら案内する"""
-    if not rack.check_ready(mc, lambda t: say(vc, t)):
+    ready = rack.check_ready(mc, lambda t: say(vc, t))
+    if not ready:
         return
-    rack.report(mc.send(f"GET:{p.hanger}"), mc, lambda t: say(vc, t),
+    rack.report(rack.send_checked(mc, f"GET:{p.hanger}", ready), mc, lambda t: say(vc, t),
                 ok_text=f"{p.name} さんのハンガー {p.hanger} 番を呼び出します")
 
 

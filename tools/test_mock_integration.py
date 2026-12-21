@@ -33,9 +33,10 @@ class _RecordingPrintMachine(PrintMachine):
         super().__init__()
         self.commands: list[str] = []
 
-    def send(self, text):
+    def send(self, text, session=None):
         self.commands.append(text)
-        return super().send(text)   # 結果（Ticket）を本体に返す。本体は受け付けられたかを見て案内する
+        # 結果（Ticket）を本体に返す。本体は受け付けられたかを見て案内する
+        return super().send(text, session=session)
 
 
 class MockIntegrationTests(unittest.TestCase):
