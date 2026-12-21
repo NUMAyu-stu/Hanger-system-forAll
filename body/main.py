@@ -31,7 +31,7 @@
 
 import argparse
 
-from . import config, machine, rack
+from . import config, machine, profile, rack
 from .home import make_dry_handler, parse_dry, run_home
 from .store import Store, StoreError, StoreSaveError
 from .voice_client import Voice
@@ -180,7 +180,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="ハンガー管理システム")
     parser.add_argument("--mode", choices=MODES, default=config.MODE,
                         help="cloak: クロークモード / home: 家庭モード（既定は body/config.py の MODE）")
+    parser.add_argument("--env", choices=config.PROFILES,
+                        help="dev: 開発 / test: 試験 / live: 本番（既定は環境変数 HANGER_ENV。なければ dev）")
     args = parser.parse_args(argv)
+
+    # ESP32 にも登録データにも触る前に、環境と設定の組み合わせを確かめる（Issue #31）
+    if args.env:
+        profile.apply(args.env)
+    print(profile.describe())
+    problems = profile.check(args.mode)
+    if problems:
+        print("この設定では起動できません:")
+        for p in problems:
+            print(f"  - {p}")
+        print("  （環境の決まりは docs/profiles.md）")
+        return 2
 
     mc = machine.open_machine(config)
     if args.mode == "home":
@@ -200,30 +214,33 @@ def main(argv=None):
             on_dry(line)
     mc.on_event = on_event
 
+    code = 0
     try:
         if args.mode == "home":
             run_home(config, mc)
         elif args.mode == "rack":
             run_rack(mc)
         else:
-            run_cloak(mc)
+            code = run_cloak(mc) or 0
     except KeyboardInterrupt:
         pass
     finally:
         mc.close()
+    return code
 
 
 def run_cloak(mc):
+    """クロークモード。登録データを安全に使えないときは起動せずに 1 を返す"""
     try:
         st = Store(config.DATA_FILE, config.HANGER_COUNT)
     except StoreError as e:
         # 壊れた登録データを空のデータとして扱って、勝手に新しく割り当てを始めない（Issue #32）
         print("クロークモードを起動できません。")
         print(f"  {e}")
-        return
+        return 1
     except OSError as e:
         print(f"クロークモードを起動できません。登録データを読めません（{e}）")
-        return
+        return 1
     vs = Vision(config.VISION_FILE)
     vc = Voice(config.VOICE_FILE)
     print(f"クロークモード / 画像処理: {vs.path.name} / 音声: {vc.path.name} / 機械: {config.MACHINE_MODE}")

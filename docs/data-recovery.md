@@ -1,6 +1,7 @@
 # 登録データ（people.json）の守り方と復旧の手順
 
-クロークモードの登録（名前・ハンガー番号・肩幅・顔のデータ）は `body/data/people.json` に保存します。
+クロークモードの登録（名前・ハンガー番号・肩幅・顔のデータ）は `people.json` に保存します。
+置き場所は環境（dev / test / live）ごとに違い、本体の起動時に「登録データ: …」と表示します（[profiles.md](profiles.md)）。
 顔のデータを含む個人情報なので、Git には入れません。壊れたときに「空のデータとして勝手に新しく割り当てる」と、
 ハンガーに掛かっている服と登録が食い違うので、本体は安全側に止まります（Issue #32）。
 
@@ -32,10 +33,10 @@
 python -m body.store check
 ```
 
-`body/data/people.json` を検査して、問題を表示します（何も書き換えません）。1 つ前の保存も確かめます。
+今の環境の `people.json` を検査して、問題を表示します（何も書き換えません）。本番の登録データを見るときは、環境を `live` にしてから実行します（`HANGER_ENV=live`）。1 つ前の保存も確かめます（ファイルの場所は、本体の起動時に表示されたフォルダ）。
 
 ```
-python -m body.store check body/data/people.json.bak
+python -m body.store check <登録データのフォルダ>/people.json.bak
 ```
 
 ### 2. 直し方を選ぶ

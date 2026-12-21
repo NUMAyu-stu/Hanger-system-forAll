@@ -1,9 +1,50 @@
 # config.py
 # 本体側の設定。画像処理側の設定（カメラ番号・換算係数・しきい値など）は、ここには一切ない。
 
+import os
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+
+
+# ---- 環境（プロファイル）: dev / test / live（Issue #31。くわしくは docs/profiles.md）----
+# 環境変数 HANGER_ENV か、起動時の --env で選ぶ。既定は dev（開発）
+#   dev : 開発。仮の画像処理・仮の音声・表示だけの機械でよい
+#   test: 試験。機械は動かさない（print のみ）。登録データは一時フォルダ
+#   live: 本番。本物の画像処理・音声・ESP32 が必須。キーボード入力・仮の「乾いた」は使えない
+# 登録データは、どの環境もリポジトリの外の、環境ごとに別のフォルダに置く（本番データを試験で壊さないため）
+PROFILES = ("dev", "test", "live")
+PROFILE = (os.environ.get("HANGER_ENV") or "dev").strip()
+
+
+def state_root():
+    """環境ごとのデータを置く親フォルダ。HANGER_STATE_DIR で変えられる
+
+    Windows: %LOCALAPPDATA%\\hanger-system   Linux / Pi: ~/.local/state/hanger-system
+    """
+    if os.environ.get("HANGER_STATE_DIR"):
+        return Path(os.environ["HANGER_STATE_DIR"]).expanduser()
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "hanger-system"
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "hanger-system"
+
+
+def default_data_dir(profile):
+    """環境の、決まった登録データのフォルダ（HANGER_DATA_DIR を見ない）"""
+    if profile == "test":
+        return Path(tempfile.gettempdir()) / "hanger-system" / "test"
+    return state_root() / profile
+
+
+def data_dir_for(profile):
+    """環境の登録データのフォルダ。HANGER_DATA_DIR があればそちら"""
+    if os.environ.get("HANGER_DATA_DIR"):
+        return Path(os.environ["HANGER_DATA_DIR"]).expanduser()
+    return default_data_dir(profile)
+
 
 
 # ---- モード ----
@@ -15,7 +56,8 @@ MODE = "cloak"
 
 # ---- ハンガーと保存先 ----
 HANGER_COUNT = 4                       # esp32/hanger_esp32/bt_command.h の HANGER_COUNT と同じにする
-DATA_FILE = HERE / "data" / "people.json"
+# 登録データ。環境ごとのフォルダ（上の data_dir_for）。例: dev なら ~/.local/state/hanger-system/dev/people.json
+DATA_FILE = data_dir_for(PROFILE) / "people.json"
 # 肩幅が必須のハンガー（伸縮ハンガー）。ほかの番号（固定ハンガー）は肩幅なし（null）でも正常（Issue #32）
 WIDTH_HANGERS = (1,)
 

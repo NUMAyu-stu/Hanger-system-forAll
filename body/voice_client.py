@@ -10,11 +10,23 @@
 # 音声がだめなとき（関数がない・失敗した・読み込めない）は、ask / ask_text はキーボード入力に、
 # say は画面の表示だけに切り替わる。音声がどうなっていても本体は止まらない。
 # 画面には、どの入口も必ず文字を出す（音声だけに頼らない）。
+#
+# ただし本番（環境 live。Issue #31）では、キーボード入力に切り替えない。
+# 「もう一度言ってください」と音声で LIVE_RETRIES 回まで聞き直し、だめなら None（やめた扱い）を返す。
 
 import importlib.util
 import json
 import sys
 from pathlib import Path
+
+from . import config
+
+LIVE_RETRIES = 3   # 本番で、聞き取れなかったときに聞き直す回数（最初の 1 回を含む）
+
+
+def keyboard_allowed():
+    """キーボード入力に切り替えてよいか（本番 live では使わない）"""
+    return config.PROFILE != "live"
 
 
 class VoiceError(Exception):
@@ -43,28 +55,47 @@ class Voice:
     # ---- 本体から使う入口 ----
 
     def ask(self, prompt, choices):
-        """音声で聞き、だめならキーボードで聞く。choices のどれかを返す（入力が終わったら None）"""
+        """音声で聞き、だめならキーボードで聞く。choices のどれかを返す（入力が終わったら None）
+
+        本番（live）ではキーボードに切り替えず、音声で聞き直す。それでもだめなら None
+        """
         print(f"  {prompt}")
-        try:
-            choice = self.listen(prompt, choices)
-        except VoiceError as e:
-            print("  音声:", e)
-            choice = None
+        choice = self._retry(lambda: self.listen(prompt, choices))
         if choice is not None:
             return choice
-        return ask_keyboard(choices)
+        if keyboard_allowed():
+            return ask_keyboard(choices)
+        self.say("聞き取れませんでした")
+        return None
 
     def ask_text(self, prompt):
-        """名前など自由な言葉を聞く。だめならキーボードで聞く。聞いた文を返す（入力が終わったら None）"""
+        """名前など自由な言葉を聞く。だめならキーボードで聞く。聞いた文を返す（入力が終わったら None）
+
+        本番（live）ではキーボードに切り替えず、音声で聞き直す。それでもだめなら None
+        """
         print(f"  {prompt}")
-        try:
-            text = self.listen_text(prompt)
-        except VoiceError as e:
-            print("  音声:", e)
-            text = None
+        text = self._retry(lambda: self.listen_text(prompt))
         if text:
             return text
-        return ask_keyboard_text()
+        if keyboard_allowed():
+            return ask_keyboard_text()
+        self.say("聞き取れませんでした")
+        return None
+
+    def _retry(self, listen_once):
+        """1 回聞く。本番（live）では、聞き取れなければ LIVE_RETRIES 回まで聞き直す"""
+        tries = 1 if keyboard_allowed() else LIVE_RETRIES
+        for i in range(tries):
+            try:
+                result = listen_once()
+            except VoiceError as e:
+                print("  音声:", e)
+                result = None
+            if result:
+                return result
+            if i < tries - 1:
+                self.say("もう一度言ってください")
+        return None
 
     def say(self, text):
         """案内を画面に出し、音声があれば読み上げる。読み上げに失敗しても止まらない"""
