@@ -12,7 +12,7 @@ import time
 
 _OUTPUT_LOCK = threading.Lock()
 _DEFAULT_TTS_VOICE = "ja-JP-NanamiNeural"
-_DEFAULT_POST_PLAYBACK_GUARD_SECONDS = 0.2
+_DEFAULT_POST_PLAYBACK_GUARD_SECONDS = 0.5
 _DEFAULT_INITIAL_SILENCE_MS = 5000
 _DIAGNOSTIC_INITIAL_SILENCE_MS = 10000
 _DEFAULT_SEGMENTATION_SILENCE_MS = 800
@@ -296,9 +296,32 @@ class _PersistentRecognizer:
     def __init__(self) -> None:
         self._recognizer = None
         self._call_count = 0
+        self._on_session_started = None
+        self._has_session_started_signal = False
 
     def reset(self) -> None:
         self._recognizer = None
+        self._on_session_started = None
+        self._has_session_started_signal = False
+
+    @property
+    def has_session_started_signal(self) -> bool:
+        return self._has_session_started_signal
+
+    def set_session_started_callback(self, callback) -> None:
+        self._on_session_started = callback
+
+    def _connect_events(self, recognizer) -> None:
+        self._has_session_started_signal = False
+        started_signal = getattr(recognizer, "session_started", None)
+        if started_signal is not None and hasattr(started_signal, "connect"):
+            def _handle_started(_evt) -> None:
+                cb = self._on_session_started
+                if cb is not None:
+                    cb()
+
+            started_signal.connect(_handle_started)
+            self._has_session_started_signal = True
 
     def get_or_create(
         self,
@@ -316,6 +339,7 @@ class _PersistentRecognizer:
                 speech_config=speech_config,
                 audio_config=audio_input,
             )
+            self._connect_events(recognizer)
             init_seconds = time.perf_counter() - init_started
 
             conn_seconds = 0.0
@@ -465,13 +489,30 @@ def _recognize_mic(
     phrase_setup_seconds = time.perf_counter() - phrase_started
 
     recognition_started = time.perf_counter()
-    if progress is not None:
-        progress("stt_recognition_started", 0.0)
+    started_notified = False
+    notify_lock = threading.Lock()
+
+    def _notify_started() -> None:
+        nonlocal started_notified
+        with notify_lock:
+            if started_notified:
+                return
+            started_notified = True
+        if progress is not None:
+            progress("stt_recognition_started", time.perf_counter() - recognition_started)
+
+    use_session_event = progress is not None and recognizer_holder.has_session_started_signal
+    if use_session_event:
+        recognizer_holder.set_session_started_callback(_notify_started)
+    elif progress is not None:
+        _notify_started()
     try:
         result = recognizer.recognize_once_async().get()
     except Exception:
         recognizer_holder.reset()
         raise
+    finally:
+        recognizer_holder.set_session_started_callback(None)
     recognition_seconds = time.perf_counter() - recognition_started
     total_seconds = time.perf_counter() - call_started
     if progress is not None:

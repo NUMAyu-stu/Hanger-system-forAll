@@ -16,7 +16,7 @@
 | `tools/official_min_stt.py` | Microsoft 公式最小 STT サンプル（切り分け用） |
 | `tools/voice_live_test.py` | 単体・対話ライブ試験ランナー（`p0-tts` / `p0-stt` / `tts-bench` / `cloak` / `home` / `safety` / `noise`） |
 | `tools/run_voice_guided_test.ps1` | Windows 向け対話案内ランナー（`VOICE_DIAGNOSTICS=1`、ログ保存、鍵マスク。`-PythonPath` / `VOICE_PYTHON` / アクティブ venv 等で実行 Python を解決） |
-| `tools/test_voice_azure_sdk.py` | オフライン SDK 構築・Mock・実サブプロセス強制中断の自動テスト（19件） |
+| `tools/test_voice_azure_sdk.py` | オフライン SDK 構築・Mock・実サブプロセス強制中断の自動テスト（20件） |
 
 ---
 
@@ -109,5 +109,5 @@ Remove-Item Env:AZURE_SPEECH_KEY -ErrorAction SilentlyContinue
 ## 5. 既知の制限・未検証事項
 
 - **Raspberry Pi 5 実機検証は未実施**：`aarch64` 上での `azure-cognitiveservices-speech==1.53.1` 起動、共通 `~/hanger-venv` での画像認識との共存、ALSA/PipeWire 既定デバイス動作、15 秒総期限、画像認識（YOLO/YuNet/SFace）併用負荷、および `AZURE_SPEECH_PHRASE_WEIGHT` 比較は Pi 実機で確認が必要です。
-- **Windows 改善版実測（2026-12-21）と最小改修の反映**：Windows で 15 秒制約（無音時 `14.65〜14.67秒 <= 15.00秒`）を確認しました。一方で ① 既定 ON の準備ビープが初回マイク初期化前に鳴り `home` が `InitialSilenceTimeout` になりやすい問題、② 再案内 TTS（`2.9〜3.6秒`）後に 2 回目 STT が残り `0.67〜2.65秒` で強制タイムアウトする問題、③ 周囲会話比較で `PhraseWeight=2.0` は反復誤認識が不安定（`1.0` 推奨）、④ 全件 `snr=0.0dB` のため `VOICE_MIN_SNR` フィルタは非適用が安全、⑤ 周囲話者音声が高信頼度（`0.737〜0.782`）で認識される残存リスクを確認しました。これを受け、`VOICE_READY_BEEP` 既定 OFF 化・`_MIN_RETRY_REMAINING_SEC` の `6.0秒` 化・PR #44/#43 選択肢エイリアス追加を反映し、オフラインテスト 19 件 PASS を確認しています（`VOICE_TIMEOUT_SEC` 既定値 `15秒` は未変更）。
+- **Windows 改善版実測（2026-12-21）と最小改修の反映**：Windows で 15 秒制約（無音時 `14.65〜14.67秒 <= 15.00秒`）を確認しました。追加切り分けにより、① TTS 直後の `InitialSilenceTimeout` 主因はビープ先行だけでなく **再生後待機 `0.2秒` での残響抑制（`0.8秒` で改善）および初回 `recognize_once_async()` 立ち上がり前の合図表示**、② 再案内 TTS 短縮（`"もう一度どうぞ。"`）＋`_MIN_RETRY_REMAINING_SEC=5.0秒` により短文プロンプトでの 2 回目リカバリ（`13.18秒`）が成立、③ 長文確認 TTS（`7.19〜7.78秒`）は 15 秒予算を圧迫するため実測後に上限見直しを相談、④ 周囲会話比較で `PhraseWeight=2.0` は反復誤認識が不安定（`1.0` 推奨）、⑤ 全件 `snr=0.0dB` のため `VOICE_MIN_SNR` フィルタは非適用が安全、⑥ 周囲話者音声が高信頼度（`0.737〜0.782`）で認識される残存リスクを確認しました。これを受け、`session_started` 同期・`_DEFAULT_POST_PLAYBACK_GUARD_SECONDS=0.5秒`・再案内短縮・`_MIN_RETRY_REMAINING_SEC=5.0秒`・`VOICE_READY_BEEP` 既定 OFF 化・PR #44/#43 選択肢エイリアス追加を反映し、オフラインテスト 20 件 PASS を確認しています（`VOICE_TIMEOUT_SEC` 既定値 `15秒` は未変更）。
 - **本体統合の現在地・合意事項**：`VOICE_PROTOCOL.md` への `listen_text` / `speak` 追加および `body/voice_client.py` の `ask` / `ask_text` / `say` は PR #39 で `main` に反映済みです。`body/config.py` の `VOICE_FILE` 切替、15 秒上限の最終方針、および `#34` 残存リスクを受けた本体側受付条件・安全確認は Pi 実測後に本体担当と合意して確定します。

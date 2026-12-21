@@ -833,7 +833,7 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(beeps, [])
 
-    def test_retry_skips_when_under_six_seconds_and_runs_when_sufficient(self):
+    def test_retry_skips_when_under_five_seconds_and_runs_when_sufficient(self):
         def run_with_elapsed(elapsed_after_first: float) -> list[str]:
             speak_calls = []
             clock = {"now": 100.0}
@@ -864,10 +864,77 @@ class P2SafetyProtocolAndTimeoutTests(unittest.TestCase):
             self.assertFalse(res["ok"])
             return speak_calls
 
-        # Deadline = 114.65s; 10.15s elapsed leaves 4.5s (< 6.0s) -> skip retry
-        self.assertEqual(run_with_elapsed(10.15), ["選んでください"])
-        # 6.65s elapsed leaves 8.0s (>= 6.0s) -> run retry prompt
-        self.assertEqual(run_with_elapsed(6.65), ["選んでください", voice._RETRY_PROMPT])
+        # Deadline = 114.65s; 10.65s elapsed leaves 4.0s (< 5.0s) -> skip retry
+        self.assertEqual(run_with_elapsed(10.65), ["選んでください"])
+        # 8.65s elapsed leaves 6.0s (>= 5.0s) -> run retry prompt
+        self.assertEqual(run_with_elapsed(8.65), ["選んでください", voice._RETRY_PROMPT])
+
+    def test_stt_recognition_started_progress_waits_for_session_started_event(self):
+        events = []
+
+        class EventFakeSdk:
+            class PhraseListGrammar:
+                @staticmethod
+                def from_recognizer(_rec):
+                    return SimpleNamespace(
+                        clear=lambda: None,
+                        addPhrase=lambda _p: None,
+                        setWeight=lambda _w: None,
+                    )
+
+            class ResultReason:
+                RecognizedSpeech = "recognized"
+                NoMatch = "no_match"
+                Canceled = "canceled"
+
+            class PropertyId:
+                SpeechServiceResponse_JsonResult = "json-result"
+
+            class SpeechRecognizer:
+                def __init__(self, speech_config, audio_config):
+                    self.handlers = []
+                    self.session_started = SimpleNamespace(connect=self.handlers.append)
+
+                def recognize_once_async(self):
+                    events.append("recognize_called")
+                    for handler in self.handlers:
+                        handler(None)
+                        handler(None)  # duplicate fire must emit progress only once
+                    return SimpleNamespace(
+                        get=lambda: SimpleNamespace(
+                            reason="recognized",
+                            text="掛ける",
+                            duration=5_000_000,
+                            properties={},
+                        )
+                    )
+
+            audio = SimpleNamespace(
+                AudioConfig=lambda **kwargs: SimpleNamespace(**kwargs),
+            )
+
+        def progress(stage, _seconds):
+            events.append(stage)
+
+        with patch.dict(
+            os.environ,
+            {"AZURE_SPEECH_KEY": "k", "AZURE_SPEECH_REGION": "japaneast"},
+        ):
+            holder = azure_sdk_worker._PersistentRecognizer()
+            res = azure_sdk_worker._recognize_mic(
+                ["掛ける"],
+                1.0,
+                speechsdk=EventFakeSdk,
+                speech_config=SimpleNamespace(),
+                recognizer_holder=holder,
+                progress=progress,
+            )
+
+        self.assertEqual(res["status"], "recognized")
+        self.assertEqual(
+            events,
+            ["stt_recognizer_init", "recognize_called", "stt_recognition_started", "stt_recognition_completed"],
+        )
 
     def test_cloak_and_home_width_aliases_accept_natural_phrases_and_reject_negations(self):
         accepted = (
