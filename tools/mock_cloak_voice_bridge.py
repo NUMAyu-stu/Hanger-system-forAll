@@ -5,8 +5,10 @@ without modifying any file under body/.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Callable
 import unicodedata
 
@@ -143,13 +145,20 @@ def run_cloak_voice_turn(
     return "aborted"
 
 
+def _default_data_file() -> Path:
+    raw = os.environ.get("HANGER_MOCK_DATA_FILE", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path(tempfile.gettempdir()) / "hanger-system" / "mock_people.json"
+
+
 def main() -> int:
     from body import config
 
     voice_mod = _load_voice_api(ROOT / "voice" / "voice.py")
     vs = Vision(ROOT / "vision" / "vision.py")
     mc = PrintMachine()
-    st = Store(ROOT / "body" / "data" / "mock_people.json", config.HANGER_COUNT)
+    st = Store(_default_data_file(), config.HANGER_COUNT)
     outcome = run_cloak_voice_turn(
         vs=vs,
         st=st,

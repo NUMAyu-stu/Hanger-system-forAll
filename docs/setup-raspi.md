@@ -69,11 +69,11 @@ python -m pip freeze
 
 モデルは Git に含めず、既存の承認済みファイルを `vision/models/` に配置します。現行コードは次のファイルを直接参照し、欠落時はエラーを返します。`tools/setup_models.py` は存在せず、コードによるモデル自動取得も行いません。
 
-| ファイル | 用途 | サイズ | SHA-256 |
-|---|---|---:|---|
-| `face_detection_yunet_2023mar.onnx` | YuNet 顔検出 | 232,589 bytes | `8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4` |
-| `face_recognition_sface_2021dec.onnx` | SFace 顔特徴量 | 38,696,353 bytes | `0BA9FBFA01B5270C96627C4EF784DA859931E02F04419C829E83484087C34E79` |
-| `yolo11n-pose.pt` | YOLO11 Pose | 6,255,593 bytes | `869E83FCDFFDC7371FA4E34CD8E51C838CC729571D1635E5141E3075E9319DC0` |
+| ファイル | 用途 | サイズ | SHA-256 | ライセンス |
+|---|---|---:|---|---|
+| `face_detection_yunet_2023mar.onnx` | YuNet 顔検出 | 232,589 bytes | `8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4` | MIT |
+| `face_recognition_sface_2021dec.onnx` | SFace 顔特徴量 | 38,696,353 bytes | `0BA9FBFA01B5270C96627C4EF784DA859931E02F04419C829E83484087C34E79` | Apache-2.0 |
+| `yolo11n-pose.pt` | YOLO11 Pose | 6,255,593 bytes | `869E83FCDFFDC7371FA4E34CD8E51C838CC729571D1635E5141E3075E9319DC0` | AGPL-3.0 |
 
 ネット接続がある場合は、公式 URL から一括取得した直後に `tools/verify_models.py` で存在・LFS ポインタ/HTML 混入・サイズ・SHA-256 を検証できます（オフライン環境では LAN 上の `scp` や USB で既存ファイルを転送して配置します）。
 
@@ -131,7 +131,7 @@ python3 vision/vision.py calibrate <実測した肩幅cm>
 python3 vision/vision.py once
 ```
 
-`calibrate`は実カメラ画像から校正し、`vision/calibration.json`を生成します。カメラ種類・番号・解像度等の条件が変わると既存校正を使えない場合があります。校正ファイルは端末ごとの実測値なのでGitへ追加しません。`once`は肩幅測定を行うため、先に校正が必要です。
+`calibrate`は実カメラ画像から校正し、`vision/calibration.json`を生成します。カメラ種類・番号・解像度等の条件が変わると既存校正を使えない場合があります。校正ファイルは端末ごとの実測値なのでGitへ追加しません。`once`は肩幅測定を行うため、先に校正が必要です。環境別にリポジトリ外へ分離したい場合は `VISION_CALIBRATION_FILE`（校正JSONパス）および `VISION_MODELS_DIR`（モデルディレクトリ）で外部パスを指定できます（未指定時は従来の `vision/calibration.json`・`vision/models/` を参照）。
 
 契約確認ツールは実カメラを使います。
 
